@@ -25,3 +25,6 @@ npm-debug.log*
 
 # vitest
 /coverage
+
+# personal working notes — never committed
+continue.md
