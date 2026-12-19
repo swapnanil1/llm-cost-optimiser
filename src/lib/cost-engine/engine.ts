@@ -4,6 +4,14 @@
  * NO LLM calls here — cost calculation and recommendations are pure code
  * (assignment requirement). The LLM is only used for intake parsing.
  *
+ * ── Reading order ──────────────────────────────────────────────────────────
+ * 1. optimizeWorkload()  — the entry point: optimizes every line, sums totals.
+ * 2. optimizeLine()      — the story: applies the five levers in order.
+ * 3. monthlyCost()       — the math: what one line costs per month.
+ * 4. helpers             — pricesForPromptSize, findCheapestModelAtOrAboveTier,
+ *                          findCheapestOpenWeightModel, validateLine, sum.
+ * 5. types               — the shapes of inputs and outputs.
+ *
  * ── Lever order (and why) ─────────────────────────────────────────────────
  * Levers are applied in a fixed order, each measured against the cumulative
  * state after the previous lever. A lever's contribution is therefore
@@ -48,142 +56,7 @@ import {
 /** Share of traffic assumed to be "easy" enough to route to a small model. */
 export const EASY_SHARE = 0.7;
 
-/** Quality-tier ordering: higher rank = higher quality. */
-const TIER_RANK: Record<ModelTier, number> = {
-  frontier: 3,
-  mid: 2,
-  budget: 1,
-  "open-weight": 0,
-};
-
-/** One workload line as entered by the user (or extracted by the AI intake). */
-export interface WorkloadLineInput {
-  /** Id of the model the user is currently paying for. */
-  modelId: string;
-  /** Minimum quality tier the user requires for this workload. */
-  requiredTier: ModelTier;
-  requestsPerMonth: number;
-  avgInputTokens: number;
-  avgOutputTokens: number;
-  /** Tokens of repeated prefix per request that could be cached (0 = none). */
-  repeatedPrefixTokens: number;
-  /** Share of traffic (0..1) that can tolerate batch latency. */
-  batchableShare: number;
-}
-
-export type LeverName =
-  | "downgrade"
-  | "caching"
-  | "batch"
-  | "routing"
-  | "committed-capacity";
-
-export interface LeverContribution {
-  lever: LeverName;
-  /** Monthly USD saved by this lever, measured against the previous state. */
-  monthlySavings: number;
-  /** Human-readable explanation shown in the UI. */
-  detail: string;
-}
-
-export interface LineResult {
-  input: WorkloadLineInput;
-  currentModel: ModelPricing;
-  /** Model recommended after the downgrade lever (=== current if none). */
-  recommendedModel: ModelPricing;
-  baselineMonthlyCost: number;
-  optimizedMonthlyCost: number;
-  totalMonthlySavings: number;
-  annualSavings: number;
-  /** Ordered lever contributions; they sum to totalMonthlySavings exactly. */
-  leverContributions: LeverContribution[];
-}
-
-export interface EngineResult {
-  lines: LineResult[];
-  totalBaselineMonthly: number;
-  totalOptimizedMonthly: number;
-  totalMonthlySavings: number;
-  totalAnnualSavings: number;
-  /** The committed-capacity lever's share of total savings. */
-  meterlineDiscountMonthly: number;
-}
-
-/** Effective per-1M prices for a model given the average prompt size. */
-function effectivePrices(
-  model: ModelPricing,
-  avgInputTokens: number,
-): { input: number; output: number } {
-  const lc = model.longContext;
-  if (lc && avgInputTokens > lc.aboveInputTokens) {
-    return { input: lc.inputPrice, output: lc.outputPrice };
-  }
-  return { input: model.inputPrice, output: model.outputPrice };
-}
-
-interface CostOptions {
-  /** Tokens of the repeated prefix billed at the cached rate. */
-  cachedPrefixTokens?: number;
-  /** Share of traffic (0..1) eligible for the batch discount. */
-  batchableShare?: number;
-}
-
-/** Monthly cost of one workload line on a given model, with optional levers. */
-function monthlyCost(
-  model: ModelPricing,
-  line: WorkloadLineInput,
-  opts: CostOptions = {},
-): number {
-  const { input, output } = effectivePrices(model, line.avgInputTokens);
-  const cached = Math.min(opts.cachedPrefixTokens ?? 0, line.avgInputTokens);
-  const freshInput = line.avgInputTokens - cached;
-  const cachedRate = model.cachedInputPrice ?? input;
-
-  let perRequest =
-    (freshInput * input + cached * cachedRate + line.avgOutputTokens * output) /
-    1_000_000;
-
-  const share = opts.batchableShare ?? 0;
-  if (share > 0) {
-    perRequest *= 1 - share * (1 - BATCH_DISCOUNT);
-  }
-
-  return perRequest * line.requestsPerMonth;
-}
-
-/** Cheapest model whose tier rank is >= the required tier's rank. */
-function cheapestModelMeeting(
-  requiredTier: ModelTier,
-  line: WorkloadLineInput,
-): ModelPricing | null {
-  const minRank = TIER_RANK[requiredTier];
-  let best: ModelPricing | null = null;
-  let bestCost = Infinity;
-  for (const model of MODELS) {
-    if (TIER_RANK[model.tier] < minRank) continue;
-    const cost = monthlyCost(model, line);
-    if (cost < bestCost) {
-      bestCost = cost;
-      best = model;
-    }
-  }
-  return best;
-}
-
-/** Cheapest open-weight model (routing target). */
-function cheapestOpenWeight(line: WorkloadLineInput): ModelPricing | null {
-  let best: ModelPricing | null = null;
-  let bestCost = Infinity;
-  for (const model of MODELS) {
-    if (model.tier !== "open-weight") continue;
-    const cost = monthlyCost(model, line);
-    if (cost < bestCost) {
-      bestCost = cost;
-      best = model;
-    }
-  }
-  return best;
-}
+// ── Entry point ─────────────────────────────────────────────────────────────
 
 /**
  * Run the full optimization for a set of workload lines. Pure function:
@@ -222,7 +95,7 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
 
   // ── Lever 1: downgrade ───────────────────────────────────────────────────
   let recommended = currentModel;
-  const cheaper = cheapestModelMeeting(line.requiredTier, line);
+  const cheaper = findCheapestModelAtOrAboveTier(line.requiredTier, line);
   if (cheaper && cheaper.id !== currentModel.id) {
     const cheaperCost = monthlyCost(cheaper, line);
     if (cheaperCost < stateCost) {
@@ -272,7 +145,7 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
   }
 
   // ── Lever 4: routing ─────────────────────────────────────────────────────
-  const routeTarget = cheapestOpenWeight(line);
+  const routeTarget = findCheapestOpenWeightModel(line);
   if (routeTarget && routeTarget.id !== recommended.id) {
     // Easy share goes to the small model; the rest stays on `recommended`.
     const routedCost =
@@ -312,6 +185,90 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
   };
 }
 
+// ── The math: what one line costs per month ─────────────────────────────────
+
+/** Monthly cost of one workload line on a given model, with optional levers. */
+function monthlyCost(
+  model: ModelPricing,
+  line: WorkloadLineInput,
+  opts: CostOptions = {},
+): number {
+  const { input, output } = pricesForPromptSize(model, line.avgInputTokens);
+  const cached = Math.min(opts.cachedPrefixTokens ?? 0, line.avgInputTokens);
+  const freshInput = line.avgInputTokens - cached;
+  const cachedRate = model.cachedInputPrice ?? input;
+
+  let perRequest =
+    (freshInput * input + cached * cachedRate + line.avgOutputTokens * output) /
+    1_000_000;
+
+  const share = opts.batchableShare ?? 0;
+  if (share > 0) {
+    perRequest *= 1 - share * (1 - BATCH_DISCOUNT);
+  }
+
+  return perRequest * line.requestsPerMonth;
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** Per-1M prices that actually apply for a model at this prompt size. */
+function pricesForPromptSize(
+  model: ModelPricing,
+  avgInputTokens: number,
+): { input: number; output: number } {
+  const lc = model.longContext;
+  if (lc && avgInputTokens > lc.aboveInputTokens) {
+    return { input: lc.inputPrice, output: lc.outputPrice };
+  }
+  return { input: model.inputPrice, output: model.outputPrice };
+}
+
+/** Cheapest model whose quality tier is at or above the required tier. */
+function findCheapestModelAtOrAboveTier(
+  requiredTier: ModelTier,
+  line: WorkloadLineInput,
+): ModelPricing | null {
+  const minRank = tierQualityRank[requiredTier];
+  let best: ModelPricing | null = null;
+  let bestCost = Infinity;
+  for (const model of MODELS) {
+    if (tierQualityRank[model.tier] < minRank) continue;
+    const cost = monthlyCost(model, line);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = model;
+    }
+  }
+  return best;
+}
+
+/** Cheapest open-weight model (the routing target). */
+function findCheapestOpenWeightModel(
+  line: WorkloadLineInput,
+): ModelPricing | null {
+  let best: ModelPricing | null = null;
+  let bestCost = Infinity;
+  for (const model of MODELS) {
+    if (model.tier !== "open-weight") continue;
+    const cost = monthlyCost(model, line);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = model;
+    }
+  }
+  return best;
+}
+
+/** Quality-tier ordering: higher rank = higher quality. */
+const tierQualityRank: Record<ModelTier, number> = {
+  frontier: 3,
+  mid: 2,
+  budget: 1,
+  "open-weight": 0,
+};
+
+/** Reject nonsense inputs (negative counts, shares outside 0..1) early. */
 function validateLine(line: WorkloadLineInput): void {
   if (line.requestsPerMonth < 0) throw new Error("requestsPerMonth must be >= 0");
   if (line.avgInputTokens < 0) throw new Error("avgInputTokens must be >= 0");
@@ -330,4 +287,70 @@ function validateLine(line: WorkloadLineInput): void {
 
 function sum<T>(items: readonly T[], pick: (item: T) => number): number {
   return items.reduce((acc, item) => acc + pick(item), 0);
+}
+
+// ── Types: the shapes of inputs and outputs ─────────────────────────────────
+
+/** One workload line as entered by the user (or extracted by the AI intake). */
+export interface WorkloadLineInput {
+  /** Id of the model the user is currently paying for. */
+  modelId: string;
+  /** Minimum quality tier the user requires for this workload. */
+  requiredTier: ModelTier;
+  requestsPerMonth: number;
+  avgInputTokens: number;
+  avgOutputTokens: number;
+  /** Tokens of repeated prefix per request that could be cached (0 = none). */
+  repeatedPrefixTokens: number;
+  /** Share of traffic (0..1) that can tolerate batch latency. */
+  batchableShare: number;
+}
+
+export type LeverName =
+  | "downgrade"
+  | "caching"
+  | "batch"
+  | "routing"
+  | "committed-capacity";
+
+/** How much one lever contributed to the savings, in dollars per month. */
+export interface LeverContribution {
+  lever: LeverName;
+  /** Monthly USD saved by this lever, measured against the previous state. */
+  monthlySavings: number;
+  /** Human-readable explanation shown in the UI. */
+  detail: string;
+}
+
+/** Everything the UI needs to show for one workload line. */
+export interface LineResult {
+  input: WorkloadLineInput;
+  currentModel: ModelPricing;
+  /** Model recommended after the downgrade lever (=== current if none). */
+  recommendedModel: ModelPricing;
+  baselineMonthlyCost: number;
+  optimizedMonthlyCost: number;
+  totalMonthlySavings: number;
+  annualSavings: number;
+  /** Ordered lever contributions; they sum to totalMonthlySavings exactly. */
+  leverContributions: LeverContribution[];
+}
+
+/** Totals across all lines, plus the committed-capacity share of savings. */
+export interface EngineResult {
+  lines: LineResult[];
+  totalBaselineMonthly: number;
+  totalOptimizedMonthly: number;
+  totalMonthlySavings: number;
+  totalAnnualSavings: number;
+  /** The committed-capacity lever's share of total savings. */
+  meterlineDiscountMonthly: number;
+}
+
+/** Optional levers applied when pricing a line (see monthlyCost). */
+interface CostOptions {
+  /** Tokens of the repeated prefix billed at the cached rate. */
+  cachedPrefixTokens?: number;
+  /** Share of traffic (0..1) eligible for the batch discount. */
+  batchableShare?: number;
 }
