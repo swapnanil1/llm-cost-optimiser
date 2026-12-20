@@ -6,16 +6,17 @@
 what you could be paying, and we won't lie to you about the savings." The tests are the
 evidence that the promise is kept. The assignment requires at least 8 tests (≥5 engine
 tests including a proof of no double-counting, ≥2 tests for LLM-output validation).
-This repo has **24**, across two files.
+This repo has **35**, across three files.
 
 | File | Tests | Covers |
 |---|---|---|
-| `src/lib/cost-engine/engine.test.ts` | 14 | baseline math, all 5 optimization levers, no-double-counting proof, determinism, input rejection |
+| `src/lib/cost-engine/engine.test.ts` | 19 | baseline math, all 5 optimization levers, no-double-counting proof, determinism, top-3 comparison table, input rejection |
 | `src/lib/intake/schema.test.ts` | 10 | rejecting malformed / hallucinated LLM output before it reaches the engine |
+| `src/lib/leads.test.ts` | 6 | email validation, per-IP rate limiting, and idempotent lead recording for the results-page CTAs |
 
 ---
 
-## Cost engine — `engine.test.ts` (14 tests)
+## Cost engine — `engine.test.ts` (19 tests)
 
 | # | Test | What it proves |
 |---|---|---|
@@ -33,6 +34,11 @@ This repo has **24**, across two files.
 | 12 | rejects invalid inputs | Out-of-range shares, negative request counts, and unknown model ids throw immediately instead of producing plausible-looking garbage. |
 | 13 | handles multiple lines and aggregates totals | Per-line results sum correctly into portfolio totals; annual savings = 12 × monthly. |
 | 14 | getModel throws for unknown ids (fail fast) | The pricing catalog is the single source of truth; asking it for a model it doesn't contain is an error, never a silent zero. |
+| 15 | top-3 comparison: three options, cheapest first, deterministic | The results page's per-line table comes from `compareTopOptions`, which returns exactly three options in ascending cost, identical on repeated runs (no randomness, stable tie-breaks), and every option carries a non-empty trade-off sentence. |
+| 16 | top-3 comparison never offers a model below the quality floor | With `requiredTier: "frontier"`, all three options are frontier models. The table can't tempt a user under their stated quality bar any more than the recommendation can. |
+| 17 | option #1 is always the report's recommended model | The cheapest qualifying option and the downgrade lever's recommendation are the same model — the table and the headline recommendation can never contradict each other. Verified both when a downgrade fires and when the current model is already the cheapest. |
+| 18 | top-3 prices on the same basis as the report | The top option's savings equal the `downgrade` lever's contribution exactly (to 9 decimals), and its monthly cost equals `baseline − that`. The table is list-price-only by design so it agrees with the lever chart instead of quietly folding in discounts the chart attributes elsewhere. |
+| 19 | top-3 comparison rejects invalid inputs | Bad shares and unknown model ids throw the same errors as the rest of the engine — the table can't be fed garbage the recommendation would refuse. |
 
 ### The no-double-counting proof (test 6) in one paragraph
 
@@ -67,9 +73,28 @@ validated before the engine ever sees it.
 
 ---
 
+## Lead capture — `leads.test.ts` (6 tests)
+
+The results page has two email CTAs (Meterline capture plan over $1,000/month of
+savings; price-drop alerts under $50/month). Both POST to `/api/leads`, whose logic
+lives in a dependency-free module so it is testable without a Next.js runtime.
+
+| # | Test | What it proves |
+|---|---|---|
+| 1 | accepts valid emails and both kinds, normalising the email | `"  Alice@Example.com "` becomes `alice@example.com` before storage; both CTA kinds (`meterline`, `price-drop`) are accepted. |
+| 2 | rejects missing or malformed emails | `undefined`, blank strings, `not-an-email` and `a@b` are refused — junk never enters the list. |
+| 3 | rejects unknown signup kinds | `"newsletter"` is not a thing we offer, so it's refused rather than silently stored. |
+| 4 | allows up to 10 submissions per IP per 10-minute window, then blocks | Abuse protection for the endpoint, with time injected so the window is tested exactly. |
+| 5 | unblocks once the window passes and tracks IPs separately | The limiter recovers on its own and one noisy IP can't lock out the rest of the world. |
+| 6 | stores the lead and ignores duplicate email+kind pairs | A double-clicked button can't create two rows; the same email *can* appear under both kinds, because those are two different promises. |
+
+---
+
 ## Known gaps (honest list)
 
 - `src/lib/intake/guard.ts` (rate limiting + the $5/day spend cap) has no unit tests yet —
   it keeps in-memory state and needs time injection to test properly. Planned next.
 - No UI/component tests yet (results page rendering, form interactions).
 - No integration test for the `/api/intake` route itself (timeout, 503 fallback).
+- No integration test for `/api/leads` (route-level validation, rate-limit and duplicate responses).
+- Lead storage is an in-memory array — a stand-in until the Phase-4 Supabase swap; its tests cover the module contract, not durable storage.
