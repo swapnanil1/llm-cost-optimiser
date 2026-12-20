@@ -52,10 +52,15 @@ function getSnapshot(): WorkloadLineForm[] {
   return cachedParsed;
 }
 
+// Cached so getServerSnapshot returns a stable reference across calls —
+// React requires this (it warns and can loop during hydration otherwise).
+let cachedServerLines: WorkloadLineForm[] | null = null;
+
 function getServerSnapshot(): WorkloadLineForm[] {
   // Server render has no localStorage; render a fresh line. The client
   // hydrates from storage immediately after.
-  return [emptyLine("line-1")];
+  if (!cachedServerLines) cachedServerLines = [emptyLine("line-1")];
+  return cachedServerLines;
 }
 
 function subscribe(onStoreChange: () => void): () => void {
