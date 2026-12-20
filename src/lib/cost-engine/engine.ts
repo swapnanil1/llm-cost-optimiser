@@ -5,12 +5,16 @@
  * (assignment requirement). The LLM is only used for intake parsing.
  *
  * ── Reading order ──────────────────────────────────────────────────────────
- * 1. optimizeWorkload()  — the entry point: optimizes every line, sums totals.
- * 2. optimizeLine()      — the story: applies the five levers in order.
- * 3. monthlyCost()       — the math: what one line costs per month.
- * 4. helpers             — pricesForPromptSize, findCheapestModelAtOrAboveTier,
- *                          findCheapestOpenWeightModel, validateLine, sum.
- * 5. types               — the shapes of inputs and outputs.
+ * 1. optimizeWorkload()   — the entry point: optimizes every line, sums totals.
+ * 2. optimizeLine()       — the story: applies the five levers in order.
+ * 3. compareTopOptions()  — the results page's top-3 comparison table, priced
+ *                           on the same basis as the downgrade lever so the
+ *                           table never disagrees with the report.
+ * 4. monthlyCost()        — the math: what one line costs per month.
+ * 5. helpers              — pricesForPromptSize, findCheapestModelAtOrAboveTier,
+ *                           findCheapestOpenWeightModel, tradeOffFor,
+ *                           validateLine, sum.
+ * 6. types                — the shapes of inputs and outputs.
  *
  * ── Lever order (and why) ─────────────────────────────────────────────────
  * Levers are applied in a fixed order, each measured against the cumulative
@@ -185,6 +189,40 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
   };
 }
 
+// ── Top-3 comparison for the results page ───────────────────────────────────
+
+/**
+ * The `count` cheapest models that still meet the line's quality floor, at
+ * list prices for the line's actual volume. Priced with the same function and
+ * tie-break as the downgrade lever (stable sort on cost = first-catalog-wins
+ * on ties), so option #1 always equals the report's recommendation — the
+ * table and the report can never disagree.
+ *
+ * Deliberately simple: list price only. Caching, batch and committed-capacity
+ * discounts apply on top of whichever model the user picks; folding them in
+ * here would make the table disagree with the lever chart.
+ */
+export function compareTopOptions(
+  line: WorkloadLineInput,
+  count = 3,
+): LineOption[] {
+  validateLine(line);
+  const currentModel = getModel(line.modelId);
+  const currentCost = monthlyCost(currentModel, line);
+  const minRank = tierQualityRank[line.requiredTier];
+
+  return MODELS.filter((model) => tierQualityRank[model.tier] >= minRank)
+    .map((model) => ({ model, cost: monthlyCost(model, line) }))
+    .sort((a, b) => a.cost - b.cost)
+    .slice(0, count)
+    .map(({ model, cost }, index) => ({
+      model,
+      monthlyCost: cost,
+      monthlySavingsVsCurrent: currentCost - cost,
+      tradeOff: tradeOffFor(model, line, index === 0),
+    }));
+}
+
 // ── The math: what one line costs per month ─────────────────────────────────
 
 /** Monthly cost of one workload line on a given model, with optional levers. */
@@ -268,6 +306,46 @@ const tierQualityRank: Record<ModelTier, number> = {
   "open-weight": 0,
 };
 
+/**
+ * One honest sentence for a top-3 row: where the model sits relative to the
+ * quality floor, what its caching support means at list price, and whether
+ * the long-context surcharge applies at this line's prompt size.
+ */
+function tradeOffFor(
+  model: ModelPricing,
+  line: WorkloadLineInput,
+  isCheapest: boolean,
+): string {
+  const bits: string[] = [];
+  const modelRank = tierQualityRank[model.tier];
+  const floorRank = tierQualityRank[line.requiredTier];
+
+  if (isCheapest) {
+    bits.push("Cheapest list-price option that still meets your quality floor");
+  } else if (modelRank > floorRank) {
+    bits.push("Above your quality floor — headroom you may not need");
+  } else {
+    bits.push("Meets your quality floor at list price");
+  }
+
+  if (model.caching === "none") {
+    bits.push("no prompt caching — repeated prefixes bill at full input price");
+  } else if (model.caching === "explicit") {
+    bits.push("caching needs explicit cache writes (cheap reads, surcharged writes)");
+  } else {
+    bits.push("caching applied automatically");
+  }
+
+  if (
+    model.longContext &&
+    line.avgInputTokens > model.longContext.aboveInputTokens
+  ) {
+    bits.push("long-context surcharge applies at your prompt size");
+  }
+
+  return `${bits.join("; ")}.`;
+}
+
 /** Reject nonsense inputs (negative counts, shares outside 0..1) early. */
 function validateLine(line: WorkloadLineInput): void {
   if (line.requestsPerMonth < 0) throw new Error("requestsPerMonth must be >= 0");
@@ -320,6 +398,16 @@ export interface LeverContribution {
   monthlySavings: number;
   /** Human-readable explanation shown in the UI. */
   detail: string;
+}
+
+/** One row of the results page's top-3 comparison table. */
+export interface LineOption {
+  model: ModelPricing;
+  /** List-price monthly cost for this line's volume (no caching/batch discounts). */
+  monthlyCost: number;
+  /** Positive means this option is cheaper than the user's current model. */
+  monthlySavingsVsCurrent: number;
+  tradeOff: string;
 }
 
 /** Everything the UI needs to show for one workload line. */

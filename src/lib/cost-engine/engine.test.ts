@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   EASY_SHARE,
+  compareTopOptions,
   optimizeWorkload,
   type WorkloadLineInput,
 } from "@/lib/cost-engine/engine";
@@ -227,5 +228,68 @@ describe("optimizeWorkload", () => {
 
   it("getModel throws for unknown ids (fail fast)", () => {
     expect(() => getModel("gpt-99")).toThrow(/Unknown model id/);
+  });
+});
+
+describe("compareTopOptions", () => {
+  it("returns three options, cheapest first, deterministically", () => {
+    const options = compareTopOptions(line());
+    expect(options).toHaveLength(3);
+    const costs = options.map((o) => o.monthlyCost);
+    expect(costs).toEqual([...costs].sort((a, b) => a - b));
+    expect(compareTopOptions(line())).toEqual(options); // pure + stable
+    for (const option of options) {
+      expect(option.tradeOff.length).toBeGreaterThan(10);
+    }
+    expect(options[0].tradeOff).toContain("Cheapest");
+  });
+
+  it("never offers a model below the required quality tier", () => {
+    const frontierFloor = compareTopOptions(line({ requiredTier: "frontier" }));
+    expect(frontierFloor).toHaveLength(3); // exactly three frontier models exist
+    for (const option of frontierFloor) {
+      expect(option.model.tier).toBe("frontier");
+    }
+  });
+
+  it("option #1 is always the report's recommended model", () => {
+    const l = line();
+    const result = optimizeWorkload([l]);
+    const options = compareTopOptions(l);
+    expect(options[0].model.id).toBe(result.lines[0].recommendedModel.id);
+
+    // When the user is already on the cheapest model, it stays #1 at zero savings.
+    const already = compareTopOptions(
+      line({ modelId: "deepseek-v4-pro", requiredTier: "mid" }),
+    );
+    expect(already[0].model.id).toBe("deepseek-v4-pro");
+    expect(already[0].monthlySavingsVsCurrent).toBeCloseTo(0, 9);
+  });
+
+  it("prices the top option on the same basis as the report", () => {
+    // The downgrade lever's contribution must equal the top option's
+    // savingsVsCurrent exactly — table and report share one cost basis.
+    const l = line();
+    const result = optimizeWorkload([l]);
+    const options = compareTopOptions(l);
+    const downgrade = result.lines[0].leverContributions.find(
+      (c) => c.lever === "downgrade",
+    );
+    expect(downgrade).toBeDefined();
+    const expected = downgrade ? downgrade.monthlySavings : -1;
+    expect(options[0].monthlySavingsVsCurrent).toBeCloseTo(expected, 9);
+    expect(options[0].monthlyCost).toBeCloseTo(
+      result.lines[0].baselineMonthlyCost - expected,
+      9,
+    );
+  });
+
+  it("rejects invalid inputs like the rest of the engine", () => {
+    expect(() => compareTopOptions(line({ batchableShare: 2 }))).toThrow(
+      /batchableShare/,
+    );
+    expect(() =>
+      compareTopOptions(line({ modelId: "not-a-real-model" })),
+    ).toThrow(/Unknown model/);
   });
 });
