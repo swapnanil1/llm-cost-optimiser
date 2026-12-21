@@ -2,18 +2,22 @@
 
 import { useId, useMemo, useState, type FormEvent } from "react";
 import {
-  compareTopOptions,
-  optimizeWorkload,
-  type EngineResult,
-  type LineOption,
-} from "@/lib/cost-engine/engine";
-import { requiredTierFor, type WorkloadLineForm } from "@/lib/workload";
+  buildLineKeys,
+  buildReportSnapshot,
+  validateWorkloadForPreview,
+  type ReportSnapshot,
+  type SnapshotLineOption,
+  type WorkloadPreviewValidation,
+} from "@/lib/report";
+import { ShareReport } from "./ShareReport";
+import type { WorkloadLineForm } from "@/lib/workload";
 
 /** Thresholds from the assignment brief for the results page. */
 const METERLINE_PROMOTION_THRESHOLD = 1_000; // $/mo savings → promote Meterline
 const HONEST_BRANCH_THRESHOLD = 50; // $/mo savings → honest "nothing to find" branch
 
 const LEVER_LABELS: Record<string, string> = {
+  upgrade: "Quality upgrade",
   downgrade: "Model downgrade",
   caching: "Prompt caching",
   batch: "Batch pricing",
@@ -29,21 +33,6 @@ function usd(n: number): string {
   });
 }
 
-/** Converts form lines into engine inputs. */
-export function toEngineLines(lines: WorkloadLineForm[]) {
-  return lines.map((l) => ({
-    modelId: l.modelId,
-    requiredTier: requiredTierFor(l.qualityRequirement),
-    requestsPerMonth: l.requestsPerMonth,
-    avgInputTokens: l.avgInputTokens,
-    avgOutputTokens: l.avgOutputTokens,
-    repeatedPrefixTokens: Math.round(
-      l.avgInputTokens * l.repeatedPrefixShare,
-    ),
-    batchableShare: l.batchableShare,
-  }));
-}
-
 function LeverBar({
   lever,
   savings,
@@ -53,20 +42,30 @@ function LeverBar({
   savings: number;
   max: number;
 }) {
-  const width = max > 0 ? Math.max(2, (savings / max) * 100) : 0;
+  // Positive savings draw an indigo bar scaled to the largest lever; a
+  // negative contribution (e.g. an honest quality upgrade that costs more)
+  // draws a rose bar and is never hidden or netted into the total (review
+  // issues 1 & 2 — the engine may recommend a cost-increasing fix).
+  const negative = savings < 0;
+  const width =
+    max > 0 ? Math.min(100, Math.max(2, (Math.abs(savings) / max) * 100)) : 0;
   return (
-    <div className="flex items-center gap-3">
-      <span className="w-52 shrink-0 text-sm text-slate-600">
+    <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[13rem_1fr_7rem]">
+      <span className="text-sm text-slate-600">
         {LEVER_LABELS[lever] ?? lever}
       </span>
-      <div className="h-5 flex-1 overflow-hidden rounded bg-slate-100">
+      <div className="col-span-2 row-start-2 h-2 overflow-hidden rounded bg-slate-100 sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:h-5">
         <div
-          className="h-full rounded bg-indigo-500"
+          className={`h-full rounded ${negative ? "bg-rose-500" : "bg-indigo-500"}`}
           style={{ width: `${width}%` }}
         />
       </div>
-      <span className="w-24 shrink-0 text-right text-sm font-medium tabular-nums text-slate-800">
-        {usd(savings)}
+      <span
+        className={`col-start-2 row-start-1 text-right sm:col-start-3 text-sm font-medium tabular-nums ${
+          negative ? "text-rose-700" : "text-slate-800"
+        }`}
+      >
+        {negative ? `−${usd(-savings)}` : usd(savings)}
       </span>
     </div>
   );
@@ -111,7 +110,6 @@ function SignupForm({
       });
       const data = (await res.json()) as {
         ok?: boolean;
-        duplicate?: boolean;
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -119,12 +117,10 @@ function SignupForm({
         setMessage(data.error ?? "Something went wrong. Please try again.");
         return;
       }
+      // The API answers duplicates identically (privacy: never reveal whether
+      // an email was already on file), so there is no duplicate branch here.
       setPhase("done");
-      setMessage(
-        data.duplicate
-          ? "You're already on the list for this one."
-          : successMessage,
-      );
+      setMessage(successMessage);
     } catch {
       setPhase("error");
       setMessage("Network error — please check your connection and try again.");
@@ -197,13 +193,12 @@ function SignupForm({
  * basis as the recommendation so the table and report never disagree.
  */
 function TopOptionsTable({
-  line,
+  recommendedId,
   options,
 }: {
-  line: EngineResult["lines"][number];
-  options: LineOption[];
+  recommendedId: string;
+  options: SnapshotLineOption[];
 }) {
-  const recommendedId = line.recommendedModel.id;
   return (
     <div className="mt-5">
       <p className="text-sm font-medium text-slate-700">
@@ -275,30 +270,102 @@ function TopOptionsTable({
   );
 }
 
+/**
+ * Honest fallback when a persisted workload can't be previewed (review
+ * follow-up 3). Oversized and invalid get distinct messages; in both cases
+ * the panel states that nothing was deleted — the user's saved lines stay in
+ * localStorage untouched until they edit them in the form above.
+ */
+function WorkloadProblemPanel({
+  validation,
+}: {
+  validation: WorkloadPreviewValidation;
+}) {
+  return (
+    <div
+      role="alert"
+      className="rounded-xl border border-amber-300 bg-amber-50 p-6"
+    >
+      <h2 className="text-lg font-semibold text-amber-900">
+        {validation.status === "oversized"
+          ? "Your saved workload has too many lines to analyze"
+          : "We couldn't verify your workload before calculating"}
+      </h2>
+      {validation.status === "oversized" ? (
+        <p className="mt-2 max-w-2xl text-sm text-amber-800">
+          It contains {validation.lineCount} lines, and the analyzer supports
+          at most {validation.maxLines}. Nothing has been deleted — your lines
+          are still saved. Remove a few in the form above (or split the
+          workload into separate analyses), then press Analyze again.
+        </p>
+      ) : validation.status === "invalid" ? (
+        <div className="mt-2">
+          <p className="max-w-2xl text-sm text-amber-800">
+            Some saved values are no longer valid, so we stopped before
+            calculating instead of guessing. Nothing has been deleted — your
+            lines are still saved. Fix them in the form above and analyze
+            again:
+          </p>
+          <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-amber-800">
+            {validation.errors.slice(0, 6).map((err) => (
+              <li key={err}>{err}</li>
+            ))}
+            {validation.errors.length > 6 && (
+              <li>…and {validation.errors.length - 6} more</li>
+            )}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
-  const result: EngineResult = useMemo(
-    () => optimizeWorkload(toEngineLines(lines)),
-    [lines],
+  // Review follow-up 3: validate the workload BEFORE any cost math. Persisted
+  // (localStorage) lines may be oversized, tampered with, or written by an
+  // older app version — feeding those straight into buildReportSnapshot would
+  // throw mid-render on unknown model ids or non-finite numbers. The gate uses
+  // the same shared rules as the server request validation. Hooks stay
+  // unconditional; the gate result decides what renders below.
+  const validation = useMemo(() => validateWorkloadForPreview(lines), [lines]);
+
+  // The same snapshot the server builds in Phase 2 — preview and stored
+  // report can never disagree because they share one code path. Computed
+  // only from validated lines.
+  const snapshot = useMemo(
+    () =>
+      validation.status === "ok" ? buildReportSnapshot(validation.lines) : null,
+    [validation],
   );
 
-  const optionsByLine = useMemo(
-    () => result.lines.map((l) => compareTopOptions(l.input)),
-    [result],
-  );
+  if (!snapshot || validation.status !== "ok") {
+    return <WorkloadProblemPanel validation={validation} />;
+  }
+  return <ReportView snapshot={snapshot} editableLines={validation.lines} />;
+}
 
+// Shared links render the original snapshot, even after prices change.
+export function ReportView({ snapshot, editableLines }: {
+  snapshot: ReportSnapshot;
+  editableLines?: WorkloadLineForm[];
+}) {
+  const lineKeys = buildLineKeys(snapshot.lines);
   const maxLeverSavings = Math.max(
     1,
-    ...result.lines.flatMap((l) =>
-      l.leverContributions.map((c) => c.monthlySavings),
+    ...snapshot.lines.flatMap((l) =>
+      l.leverContributions.map((c) => Math.abs(c.monthlySavings)),
     ),
   );
 
-  const monthlySavings = result.totalMonthlySavings;
+  const monthlySavings = snapshot.totals.monthlySavings;
   const showMeterlineBanner = monthlySavings > METERLINE_PROMOTION_THRESHOLD;
   const showHonestBranch = monthlySavings < HONEST_BRANCH_THRESHOLD;
+  // Review issue 1: when the honest total is negative (e.g. a quality upgrade
+  // that costs more), say so — never present it as a saving.
+  const savingsAreNegative = monthlySavings < 0;
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 [overflow-wrap:anywhere]">
       {/* Headline totals */}
       <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-6">
         <h2 className="text-lg font-semibold text-slate-900">
@@ -308,37 +375,57 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
           <div>
             <p className="text-sm text-slate-600">Current spend / month</p>
             <p className="text-2xl font-bold tabular-nums text-slate-900">
-              {usd(result.totalBaselineMonthly)}
+              {usd(snapshot.totals.baselineMonthly)}
             </p>
           </div>
           <div>
             <p className="text-sm text-slate-600">Optimized / month</p>
             <p className="text-2xl font-bold tabular-nums text-slate-900">
-              {usd(result.totalOptimizedMonthly)}
+              {usd(snapshot.totals.optimizedMonthly)}
             </p>
           </div>
           <div>
-            <p className="text-sm text-slate-600">You save / month</p>
-            <p className="text-2xl font-bold tabular-nums text-emerald-700">
-              {usd(monthlySavings)}
+            <p className="text-sm text-slate-600">
+              {savingsAreNegative ? "Extra cost / month" : "You save / month"}
+            </p>
+            <p
+              className={`text-2xl font-bold tabular-nums ${
+                savingsAreNegative ? "text-rose-700" : "text-emerald-700"
+              }`}
+            >
+              {/* Review follow-up 2: the label carries the direction ("Extra
+                  cost"), so the number is always positive. The engine keeps
+                  signed values — this is display-only. */}
+              {usd(Math.abs(monthlySavings))}
             </p>
           </div>
           <div>
-            <p className="text-sm text-slate-600">You save / year</p>
-            <p className="text-2xl font-bold tabular-nums text-emerald-700">
-              {usd(result.totalAnnualSavings)}
+            <p className="text-sm text-slate-600">
+              {savingsAreNegative ? "Extra cost / year" : "You save / year"}
+            </p>
+            <p
+              className={`text-2xl font-bold tabular-nums ${
+                savingsAreNegative ? "text-rose-700" : "text-emerald-700"
+              }`}
+            >
+              {/* Absolute value — the "Extra cost" label already says it. */}
+              {usd(Math.abs(snapshot.totals.annualSavings))}
             </p>
           </div>
         </div>
         <p className="mt-3 text-xs text-slate-500">
           Includes Meterline&apos;s flat 20% committed-capacity discount (
-          {usd(result.meterlineDiscountMonthly)}/mo). Estimates only — actual
-          savings depend on your traffic patterns.
+          {usd(snapshot.totals.meterlineDiscountMonthly)}/mo). Estimates only
+          — actual savings depend on your traffic patterns.
         </p>
       </div>
 
+      {editableLines && (
+        <ShareReport key={JSON.stringify(editableLines)} lines={editableLines} />
+      )}
+
       {/* Assignment rule: savings over $1,000/month → surface Meterline prominently */}
-      {showMeterlineBanner && (
+      {editableLines && showMeterlineBanner && (
         <div className="rounded-xl bg-indigo-600 p-6 text-white shadow-sm">
           <h2 className="text-lg font-semibold">
             Capture more of this savings with Meterline
@@ -346,7 +433,8 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
           <p className="mt-2 max-w-2xl text-sm text-indigo-100">
             This report already counts Meterline&apos;s flat 20%
             committed-capacity discount — worth{" "}
-            {usd(result.meterlineDiscountMonthly)}/month at your volumes. We
+            {usd(snapshot.totals.meterlineDiscountMonthly)}/month at your
+            volumes. We
             pass provider volume discounts straight through: no negotiation, no
             seat licenses, no lock-in beyond the commitment itself. Leave your
             email and we&apos;ll send a capture plan built from your report.
@@ -364,19 +452,31 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
       )}
 
       {/* Assignment rule: savings under $50/month → say so honestly, offer the price-drop signup */}
-      {showHonestBranch && (
+      {editableLines && showHonestBranch && (
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-6">
           <h2 className="text-lg font-semibold text-slate-900">
-            Your setup is already efficient — we&apos;re not inventing savings
+            {savingsAreNegative
+              ? "Staying compliant costs more than your current stack"
+              : "Your setup is already efficient — we're not inventing savings"}
           </h2>
-          <p className="mt-2 max-w-2xl text-sm text-slate-600">
-            Across all your lines we found less than {usd(
-              HONEST_BRANCH_THRESHOLD,
-            )}{" "}
-            per month of savings. That&apos;s good news: you&apos;re already
-            running a tight stack. We&apos;d rather tell you that than pad the
-            report with levers that don&apos;t apply to you.
-          </p>
+          {savingsAreNegative ? (
+            <p className="mt-2 max-w-2xl text-sm text-slate-600">
+              One or more of your lines runs below the quality tier it
+              requires (agentic work and must-stay-frontier lines need
+              frontier models). Upgrading is the honest fix, and it costs{" "}
+              {usd(-monthlySavings)} per month more. We&apos;d rather show you
+              that than pretend the upgrade is free or hide it.
+            </p>
+          ) : (
+            <p className="mt-2 max-w-2xl text-sm text-slate-600">
+              Across all your lines we found less than {usd(
+                HONEST_BRANCH_THRESHOLD,
+              )}{" "}
+              per month of savings. That&apos;s good news: you&apos;re already
+              running a tight stack. We&apos;d rather tell you that than pad
+              the report with levers that don&apos;t apply to you.
+            </p>
+          )}
           <p className="mt-4 text-sm font-medium text-slate-700">
             Want to know when prices drop for your stack?
           </p>
@@ -393,12 +493,13 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
       )}
 
       {/* Per-line detail */}
-      {result.lines.map((line, i) => {
+      {snapshot.lines.map((line, i) => {
         const current = line.currentModel;
         const recommended = line.recommendedModel;
+        const lineSavingsNegative = line.totalMonthlySavings < 0;
         return (
           <div
-            key={`${current.id}-${recommended.id}-${line.input.requestsPerMonth}-${line.input.avgInputTokens}`}
+            key={lineKeys[i]}
             className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -406,11 +507,15 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
                 Line {i + 1}: {current.name} → {recommended.name}
               </h3>
               <p className="text-sm text-slate-600">
-                Saves{" "}
-                <span className="font-semibold text-emerald-700">
-                  {usd(line.totalMonthlySavings)}/mo
+                {lineSavingsNegative ? "Costs more" : "Saves"}{" "}
+                <span
+                  className={`font-semibold ${
+                    lineSavingsNegative ? "text-rose-700" : "text-emerald-700"
+                  }`}
+                >
+                  {usd(Math.abs(line.totalMonthlySavings))}/mo
                 </span>{" "}
-                ({usd(line.annualSavings)}/yr)
+                ({usd(Math.abs(line.annualSavings))}/yr)
               </p>
             </div>
 
@@ -418,6 +523,22 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
               {usd(line.baselineMonthlyCost)}/mo today →{" "}
               {usd(line.optimizedMonthlyCost)}/mo optimized
             </p>
+
+            <p className="mt-1 text-sm text-slate-600">
+              {line.requestsPerMonth.toLocaleString("en-US")} requests/month ·{" "}
+              {line.avgInputTokens.toLocaleString("en-US")} input and{" "}
+              {line.avgOutputTokens.toLocaleString("en-US")} output tokens per request
+            </p>
+
+            {/* MODEL_TIERS.md decision #1: the task-type floor is never silent */}
+            {line.taskType === "agentic-multi-step" && (
+              <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Agentic / multi-step work is held to frontier-tier models:
+                public agentic benchmarks (Terminal-Bench, FrontierCode) place
+                only frontier models in the top band, so this line is never
+                downgraded below frontier tier (see MODEL_TIERS.md).
+              </p>
+            )}
 
             {/* Lever contribution chart */}
             <div className="mt-4 space-y-2">
@@ -447,7 +568,10 @@ export function ResultsView({ lines }: { lines: WorkloadLineForm[] }) {
             </ul>
 
             {/* Top-3 comparison for this line */}
-            <TopOptionsTable line={line} options={optionsByLine[i]} />
+            <TopOptionsTable
+              recommendedId={line.recommendedModel.id}
+              options={line.topOptions}
+            />
           </div>
         );
       })}

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.APP_URL || "http://localhost:3000"),
   title: "LLM Cost Optimizer",
   description:
     "Find out what your LLM API bill could be with cheaper models, prompt caching, batch pricing, and smart routing.",
