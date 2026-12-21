@@ -14,7 +14,10 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     environment: "node",
+    // Node 26's inert experimental `localStorage` global shadows jsdom's
+    // storage in the VM context; see vitest.setup.ts.
+    setupFiles: ["./vitest.setup.ts"],
   },
 });
