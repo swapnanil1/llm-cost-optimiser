@@ -1,33 +1,34 @@
 /**
- * Lead capture for the two results-page CTAs:
- *  - "meterline":   shown when monthly savings exceed $1,000 ("capture plan")
- *  - "price-drop":  shown on the honest branch (< $50/month savings)
+ * Lead-capture validation and rate limiting for the results-page CTAs:
+ *  - "meterline":      shown when monthly savings exceed $1,000 ("capture plan")
+ *  - "price-drop":     shown on the honest branch (< $50/month savings)
+ *  - "report-request": save-my-report-by-email CTA (Phase 2; email delivery
+ *                      itself lands in Phase 4)
  *
  * Deliberately dependency-free and importable from both the API route and the
- * test suite (no `next/*` imports here). The rate limiter follows the same
- * in-memory pattern as lib/intake/guard.ts but is kept separate so intake and
- * lead capture never share a budget.
+ * test suite (no `next/*` imports here). Durable writes live in the
+ * server-only Supabase adapter (src/lib/db/server.ts); this module only
+ * validates and rate-limits untrusted input.
  *
- * STORAGE CAVEAT: the store below is IN-MEMORY on purpose for the assignment
- * MVP. Serverless instances do not share memory, so this is a stand-in, not
- * production persistence — see continue.md (Phase 4: Supabase + transactional
- * email). Do not describe this as "real backend storage" in any customer-facing
- * copy until that swap lands.
+ * The rate limiter is still per-process memory (same stopgap as
+ * lib/intake/guard.ts) — Phase 5 replaces it with shared atomic counters.
  */
 
-export const LEAD_KINDS = ["meterline", "price-drop"] as const;
+export const LEAD_KINDS = [
+  "meterline",
+  "price-drop",
+  "report-request",
+] as const;
 export type LeadKind = (typeof LEAD_KINDS)[number];
-
-export interface Lead {
-  email: string;
-  kind: LeadKind;
-  /** ISO 8601 timestamp. */
-  createdAt: string;
-}
 
 /** RFC 5321 upper bound on email addresses, used as a sanity cap. */
 const EMAIL_MAX_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Sanity caps for the optional Phase 4 profile fields. */
+const COMPANY_MAX_LENGTH = 200;
+const ROLE_MAX_LENGTH = 120;
+const SPEND_BAND_MAX_LENGTH = 60;
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 10; // leads are cheap; slightly generous per IP
@@ -36,20 +37,51 @@ interface IpBucket {
   timestamps: number[];
 }
 const ipBuckets = new Map<string, IpBucket>();
-const leads: Lead[] = [];
 
 export function isLeadKind(value: string): value is LeadKind {
   return (LEAD_KINDS as readonly string[]).includes(value);
 }
 
+export interface LeadOptionalFields {
+  company?: unknown;
+  role?: unknown;
+  spendBand?: unknown;
+}
+
 export type LeadValidation =
-  | { ok: true; email: string; kind: LeadKind }
+  | {
+      ok: true;
+      email: string;
+      kind: LeadKind;
+      company: string | null;
+      role: string | null;
+      spendBand: string | null;
+    }
   | { ok: false; error: string };
+
+/** Trim an optional field: blank/absent → null; wrong type or oversized → error. */
+function normaliseOptionalField(
+  value: unknown,
+  maxLength: number,
+  label: string,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (typeof value !== "string") {
+    return { ok: false, error: `${label} must be text.` };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  if (trimmed.length > maxLength) {
+    return { ok: false, error: `${label} is too long.` };
+  }
+  return { ok: true, value: trimmed };
+}
 
 /** Validate untrusted request-body fields. Never throws. */
 export function validateLeadInput(
   email: unknown,
   kind: unknown,
+  extra: LeadOptionalFields = {},
 ): LeadValidation {
   if (typeof email !== "string" || email.trim().length === 0) {
     return { ok: false, error: "Email is required." };
@@ -61,7 +93,28 @@ export function validateLeadInput(
   if (typeof kind !== "string" || !isLeadKind(kind)) {
     return { ok: false, error: "Unknown signup kind." };
   }
-  return { ok: true, email: trimmed.toLowerCase(), kind };
+  const company = normaliseOptionalField(
+    extra.company,
+    COMPANY_MAX_LENGTH,
+    "Company",
+  );
+  if (!company.ok) return { ok: false, error: company.error };
+  const role = normaliseOptionalField(extra.role, ROLE_MAX_LENGTH, "Role");
+  if (!role.ok) return { ok: false, error: role.error };
+  const spendBand = normaliseOptionalField(
+    extra.spendBand,
+    SPEND_BAND_MAX_LENGTH,
+    "Spend band",
+  );
+  if (!spendBand.ok) return { ok: false, error: spendBand.error };
+  return {
+    ok: true,
+    email: trimmed.toLowerCase(),
+    kind,
+    company: company.value,
+    role: role.value,
+    spendBand: spendBand.value,
+  };
 }
 
 /**
@@ -84,36 +137,8 @@ export function checkLeadRateLimit(ip: string, now = Date.now()): boolean {
   return true;
 }
 
-/**
- * Record a lead. Duplicate email+kind pairs are ignored (idempotent), so a
- * double-click or a retry never creates two rows. Returns the stored lead, or
- * null when it was a duplicate.
- */
-export function recordLead(
-  lead: { email: string; kind: LeadKind },
-  now: Date = new Date(),
-): Lead | null {
-  const exists = leads.some(
-    (l) => l.email === lead.email && l.kind === lead.kind,
-  );
-  if (exists) return null;
-  const stored: Lead = {
-    email: lead.email,
-    kind: lead.kind,
-    createdAt: now.toISOString(),
-  };
-  leads.push(stored);
-  return stored;
-}
-
-/** Read the captured leads (tests today; an export endpoint later). */
-export function getLeads(): readonly Lead[] {
-  return leads;
-}
-
-/** Test hook: reset all mutable state between tests. */
+/** Test hook: reset the in-memory rate-limiter buckets between tests. */
 /* oxlint-disable-next-line eslint/no-underscore-dangle -- test helper convention */
 export function __resetLeadsState(): void {
   ipBuckets.clear();
-  leads.length = 0;
 }

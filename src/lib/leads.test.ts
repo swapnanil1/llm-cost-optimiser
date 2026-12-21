@@ -3,8 +3,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   __resetLeadsState,
   checkLeadRateLimit,
-  getLeads,
-  recordLead,
   validateLeadInput,
 } from "@/lib/leads";
 
@@ -13,18 +11,25 @@ beforeEach(() => {
 });
 
 describe("validateLeadInput", () => {
-  it("accepts valid emails and both kinds, normalising the email", () => {
+  it("accepts valid emails and all kinds, normalising the email", () => {
     const result = validateLeadInput("  Alice@Example.com ", "meterline");
     expect(result).toEqual({
       ok: true,
       email: "alice@example.com",
       kind: "meterline",
+      company: null,
+      role: null,
+      spendBand: null,
     });
-    expect(validateLeadInput("bob@example.org", "price-drop")).toEqual({
+    expect(validateLeadInput("bob@example.org", "price-drop")).toMatchObject({
       ok: true,
       email: "bob@example.org",
       kind: "price-drop",
     });
+    // Phase 2 adds the report-request kind (save-by-email CTA).
+    expect(
+      validateLeadInput("carol@example.org", "report-request"),
+    ).toMatchObject({ ok: true, kind: "report-request" });
   });
 
   it("rejects missing or malformed emails", () => {
@@ -37,6 +42,48 @@ describe("validateLeadInput", () => {
   it("rejects unknown signup kinds", () => {
     const result = validateLeadInput("alice@example.com", "newsletter");
     expect(result.ok).toBe(false);
+  });
+
+  it("accepts and trims the optional company, role and spend band", () => {
+    const result = validateLeadInput("alice@example.com", "meterline", {
+      company: "  Acme Inc ",
+      role: " CTO ",
+      spendBand: " 1k-10k ",
+    });
+    expect(result).toEqual({
+      ok: true,
+      email: "alice@example.com",
+      kind: "meterline",
+      company: "Acme Inc",
+      role: "CTO",
+      spendBand: "1k-10k",
+    });
+  });
+
+  it("treats blank optional fields as absent", () => {
+    const result = validateLeadInput("alice@example.com", "meterline", {
+      company: "   ",
+      role: "",
+      spendBand: undefined,
+    });
+    expect(result).toEqual({
+      ok: true,
+      email: "alice@example.com",
+      kind: "meterline",
+      company: null,
+      role: null,
+      spendBand: null,
+    });
+  });
+
+  it("rejects non-string or oversized optional fields", () => {
+    const base = (extra: Record<string, unknown>) =>
+      validateLeadInput("alice@example.com", "meterline", extra);
+    expect(base({ company: 42 }).ok).toBe(false);
+    expect(base({ role: {} }).ok).toBe(false);
+    expect(base({ spendBand: "x".repeat(61) }).ok).toBe(false);
+    expect(base({ company: "x".repeat(201) }).ok).toBe(false);
+    expect(base({ role: "x".repeat(121) }).ok).toBe(false);
   });
 });
 
@@ -57,21 +104,5 @@ describe("checkLeadRateLimit", () => {
     expect(checkLeadRateLimit(ip, start)).toBe(false);
     expect(checkLeadRateLimit(ip, start + 10 * 60 * 1000)).toBe(true);
     expect(checkLeadRateLimit("198.51.100.9", start)).toBe(true);
-  });
-});
-
-describe("recordLead", () => {
-  it("stores the lead and ignores duplicate email+kind pairs", () => {
-    const stored = recordLead({ email: "alice@example.com", kind: "meterline" });
-    expect(stored).not.toBeNull();
-    expect(stored?.email).toBe("alice@example.com");
-    expect(Date.parse(stored?.createdAt ?? "")).not.toBeNaN();
-
-    expect(recordLead({ email: "alice@example.com", kind: "meterline" })).toBeNull();
-    // Same email, different kind → allowed.
-    expect(
-      recordLead({ email: "alice@example.com", kind: "price-drop" }),
-    ).not.toBeNull();
-    expect(getLeads()).toHaveLength(2);
   });
 });
