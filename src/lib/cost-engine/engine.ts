@@ -22,10 +22,15 @@
  *   cost(state before lever) − cost(state after lever)
  * which makes double-counting impossible by construction:
  *
- *   1. Downgrade  — move to the cheapest model whose quality tier still meets
- *                   the user's requirement. Applied first because every later
- *                   lever is priced on the *recommended* model, so caching
- *                   savings are never claimed on a model we replaced.
+ *   1. Model selection — move to the cheapest model whose quality tier still
+ *      meets the user's requirement. If the current model sits BELOW that
+ *      floor (e.g. a budget model on an agentic line, where TASK_TYPE_MIN_TIER
+ *      demands frontier), the engine upgrades to the cheapest compliant model
+ *      and reports the extra cost as a NEGATIVE saving — an under-provisioned
+ *      recommendation is never presented as compliant, and no savings are
+ *      invented for a cost-increasing fix. Applied first because every later
+ *      lever is priced on the *recommended* model, so caching savings are
+ *      never claimed on a model we replaced.
  *   2. Caching    — price the repeated prefix at the recommended model's real
  *                   cached-input rate. Cache-write surcharges are ignored
  *                   (conservative for short-lived workloads; documented).
@@ -33,9 +38,12 @@
  *                   applied on top of caching (batch discounts the remaining
  *                   per-request cost, so the two compose without overlap).
  *   4. Routing    — route EASY_SHARE of requests to the cheapest open-weight
- *                   model; the rest stay on the current model. Applied after
- *                   downgrade so we never route traffic to a model we already
- *                   replaced (contribution is 0 in that case).
+ *                   model; the rest stay on the current model. Skipped when
+ *                   the line's floor is frontier (agentic/multi-step work or
+ *                   must-stay-frontier): routing "easy" traffic to a small
+ *                   model would contradict the floor (MODEL_TIERS.md decision
+ *                   #2). Applied after model selection so we never route
+ *                   traffic to a model we already replaced.
  *   5. Committed  — Meterline's flat 20% off the final optimized cost.
  *                   Applied last so the discount is never compounded with
  *                   lever savings on the same dollars twice.
@@ -88,6 +96,20 @@ export function optimizeWorkload(lines: readonly WorkloadLineInput[]): EngineRes
   };
 }
 
+/**
+ * Honest phrasing for the model-selection lever's cost delta (review
+ * follow-up 1). `delta` is (compliant cost − current cost) in $/month:
+ * positive = the upgrade costs more, negative = it costs less, zero = no
+ * change. The magnitude is always rendered absolute — the direction lives in
+ * the words, never inside a signed number like "costs $-106/mo more".
+ */
+function describeUpgradeDelta(delta: number): string {
+  const amount = `$${Math.abs(Math.round(delta)).toLocaleString("en-US")}`;
+  if (delta > 0) return `costs ${amount}/mo more than your current model`;
+  if (delta < 0) return `costs ${amount}/mo less than your current model`;
+  return "costs the same as your current model";
+}
+
 function optimizeLine(line: WorkloadLineInput): LineResult {
   const currentModel = getModel(line.modelId);
   validateLine(line);
@@ -97,10 +119,36 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
   const baselineCost = stateCost;
   const contributions: LeverContribution[] = [];
 
-  // ── Lever 1: downgrade ───────────────────────────────────────────────────
+  // ── Lever 1: model selection — honest downgrade, or quality upgrade ───────
+  // The recommendation must always meet the line's quality floor. When the
+  // current model sits BELOW it (review issue 1: e.g. a budget or mid model on
+  // an agentic line, where TASK_TYPE_MIN_TIER demands frontier), the honest
+  // answer is an upgrade. It is usually cost-increasing (a negative saving),
+  // but not always — surcharges can make the compliant model cheaper — so the
+  // delta is reported as-is, in whichever direction it falls, and never hidden
+  // or netted against other savings.
   let recommended = currentModel;
   const cheaper = findCheapestModelAtOrAboveTier(line.requiredTier, line);
-  if (cheaper && cheaper.id !== currentModel.id) {
+  const floorRank = tierQualityRank[line.requiredTier];
+  const currentRank = tierQualityRank[currentModel.tier];
+
+  if (cheaper && currentRank < floorRank) {
+    // Under-provisioned: upgrade to the cheapest compliant model. The cost
+    // delta can fall either way (review follow-up 1): a budget model paying
+    // a long-context surcharge can cost MORE than the cheapest compliant
+    // mid-tier model — or LESS. The signed saving below stays as-is (the UI
+    // decides how to render it); the detail states the direction in words
+    // with an always-positive magnitude via describeUpgradeDelta.
+    const compliantCost = monthlyCost(cheaper, line);
+    const extraCost = compliantCost - stateCost;
+    recommended = cheaper;
+    contributions.push({
+      lever: "upgrade",
+      monthlySavings: -extraCost,
+      detail: `${currentModel.name} sits below the ${line.requiredTier} tier this line requires; ${cheaper.name} is the cheapest compliant option and ${describeUpgradeDelta(extraCost)}.`,
+    });
+    stateCost = compliantCost;
+  } else if (cheaper && cheaper.id !== currentModel.id) {
     const cheaperCost = monthlyCost(cheaper, line);
     if (cheaperCost < stateCost) {
       recommended = cheaper;
@@ -149,7 +197,14 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
   }
 
   // ── Lever 4: routing ─────────────────────────────────────────────────────
-  const routeTarget = findCheapestOpenWeightModel(line);
+  // Routing is legitimate when the line's floor tolerates a smaller model
+  // (MODEL_TIERS.md decision #2: the "easy" 70% is short, templated,
+  // low-reasoning traffic), but it directly contradicts a FRONTIER floor
+  // (review issue 2): an agentic/multi-step line or a must-stay-frontier line
+  // has no traffic that may run on a small model. Skip the lever there.
+  const floorIsFrontier =
+    tierQualityRank[line.requiredTier] >= tierQualityRank.frontier;
+  const routeTarget = floorIsFrontier ? null : findCheapestOpenWeightModel(line);
   if (routeTarget && routeTarget.id !== recommended.id) {
     // Easy share goes to the small model; the rest stays on `recommended`.
     const routedCost =
@@ -385,6 +440,7 @@ export interface WorkloadLineInput {
 }
 
 export type LeverName =
+  | "upgrade"
   | "downgrade"
   | "caching"
   | "batch"
@@ -414,7 +470,9 @@ export interface LineOption {
 export interface LineResult {
   input: WorkloadLineInput;
   currentModel: ModelPricing;
-  /** Model recommended after the downgrade lever (=== current if none). */
+  /** Model recommended after the model-selection lever (=== current if none
+   *  applies — including under-provisioned lines, where it is the current
+   *  model only because nothing compliant exists in the catalog). */
   recommendedModel: ModelPricing;
   baselineMonthlyCost: number;
   optimizedMonthlyCost: number;

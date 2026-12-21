@@ -13,8 +13,11 @@
  */
 
 import {
+  MAX_WORKLOAD_LINES,
   QUALITY_REQUIREMENTS,
+  REQUESTS_PER_MONTH_MAX,
   TASK_TYPES,
+  TOKENS_MAX,
   type QualityRequirement,
   type TaskType,
 } from "@/lib/workload";
@@ -47,13 +50,16 @@ export interface IntakeResult {
 
 /** Hard limits enforced before we ever call the LLM (cost safety). */
 export const MAX_INTAKE_INPUT_LENGTH = 4_000;
-export const MAX_INTAKE_LINES = 10;
+/** Aliased to the shared workload cap so intake, form and report validation
+ *  enforce one number (review issue 3). */
+export const MAX_INTAKE_LINES = MAX_WORKLOAD_LINES;
 
-/** Numeric bounds for extracted numbers. */
+/** Numeric bounds for extracted numbers — shared with report validation
+ *  (review issue 3: the old private literals here could drift apart). */
 const NUMBER_BOUNDS: Record<string, { min: number; max: number }> = {
-  requestsPerMonth: { min: 0, max: 1_000_000_000 },
-  avgInputTokens: { min: 0, max: 10_000_000 },
-  avgOutputTokens: { min: 0, max: 10_000_000 },
+  requestsPerMonth: { min: 0, max: REQUESTS_PER_MONTH_MAX },
+  avgInputTokens: { min: 0, max: TOKENS_MAX },
+  avgOutputTokens: { min: 0, max: TOKENS_MAX },
 };
 
 const VALID_MODEL_IDS = new Set(MODELS.map((m) => m.id));

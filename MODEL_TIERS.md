@@ -7,7 +7,7 @@ backed by a public benchmark, leaderboard, or provider documentation link —
 
 ## Task types
 
-The workload form asks for one of five task types (assignment spec):
+The workload form asks for one of six task types (assignment spec):
 
 1. **Chat** — conversational assistants, support bots
 2. **Classification/extraction** — structured output, tagging, parsing
@@ -84,11 +84,22 @@ Four tiers, matching `ModelTier` in `src/lib/pricing/models.ts`:
 1. **Agentic/multi-step has no mid-tier placement.** Public agentic benchmarks
    (Terminal-Bench, FrontierCode) show a clear gap between frontier models and
    everything else on multi-step tool use. Rather than guess, the engine only
-   recommends frontier models for this task type, and the UI says so.
+   recommends frontier models for this task type, and the UI says so. The floor
+   is enforced in code, not just documented: `effectiveTierFor()` in
+   `src/lib/workload.ts` takes the stricter of the task-type floor and the
+   quality requirement, and `src/lib/report.test.ts` regression-tests that a
+   "cheapest that works" agentic line still lands on a frontier model. The
+   results page states the frontier requirement on agentic lines, so the floor
+   is never silent.
 2. **Open-weight models are routing targets, not downgrade targets.** GPT OSS
    120B is competitive on coding evals, but open-weight hosting quality varies
    by provider (Groq vs Together vs others). The engine uses them only for the
    routing lever (easy traffic), never as a full downgrade recommendation.
+   Routing is also skipped entirely when the line's floor is frontier (review
+   issue 2): an agentic/multi-step or must-stay-frontier line has no "easy"
+   traffic that may run on a small model, so the lever never contradicts the
+   floor. Mid/budget-floor lines keep the lever — savings are only skipped
+   where the floor genuinely forbids them.
 3. **Gemini 3.8 Flash's intro price expires 2026-12-31.** Its tier placement
    is based on current capability, but the price caveat is documented in
    PRICING_SOURCES.md.
@@ -96,3 +107,12 @@ Four tiers, matching `ModelTier` in `src/lib/pricing/models.ts`:
    2x peak multiplier is noted but not modeled.
 5. **Benchmark snapshots move.** All scores cited above were checked
    2026-12-19. Leaderboards update monthly; re-verify before relying on them.
+6. **Under-provisioned lines get an honest upgrade, not a silent pass.** If the
+   current model sits *below* the line's quality floor (e.g. a budget model on
+   an agentic line), the engine's first lever becomes an *upgrade* to the
+   cheapest compliant model, and the extra cost is reported as a negative
+   saving — never hidden, never netted against other levers' savings, and never
+   presented as compliant (review issue 1). `compareTopOptions` keeps the same
+   invariant (option #1 === recommendation) with a negative saving on such
+   lines. The results page renders these as rose "Costs more" figures and a
+   dedicated honest branch rather than pretending the fix is free.

@@ -293,3 +293,148 @@ describe("compareTopOptions", () => {
     ).toThrow(/Unknown model/);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Review issues 1 & 2 — the quality floor must be enforced by the engine
+// itself: an under-provisioned model gets an honest upgrade (negative saving),
+// and routing must never contradict a frontier floor.
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("quality-floor enforcement (review issues 1 & 2)", () => {
+  it("upgrades a model that sits below its floor, and prices the upgrade honestly", () => {
+    // A budget-tier model on a frontier-floor line (e.g. agentic work, where
+    // TASK_TYPE_MIN_TIER demands frontier). The old behaviour silently kept
+    // the non-compliant model with zero savings claimed; the fix must upgrade
+    // to a compliant model and report the extra cost as a negative saving.
+    const l = line({
+      modelId: "gpt-6-luna",
+      requiredTier: "frontier",
+      repeatedPrefixTokens: 0,
+      batchableShare: 0,
+    });
+    const result = optimizeWorkload([l]);
+    const lineResult = result.lines[0];
+
+    // The recommendation is compliant — never the under-provisioned model.
+    expect(lineResult.recommendedModel.id).not.toBe("gpt-6-luna");
+    expect(lineResult.recommendedModel.tier).toBe("frontier");
+
+    // An explicit "upgrade" lever, first in order, with a NEGATIVE saving:
+    // compliance costs more than the non-compliant status quo.
+    expect(lineResult.leverContributions[0].lever).toBe("upgrade");
+    const upgrade = lineResult.leverContributions.find(
+      (c) => c.lever === "upgrade",
+    );
+    expect(upgrade).toBeDefined();
+    expect(upgrade?.monthlySavings).toBeLessThan(0);
+    // Review follow-up 1: the detail says "more" for a cost-increasing
+    // upgrade and never renders a signed number ("costs $-78,000/mo more").
+    expect(upgrade?.detail).toContain("more");
+    expect(upgrade?.detail).not.toContain("$-");
+
+    // No fabricated savings: the honest delta is negative, and the
+    // no-double-counting identity still holds.
+    expect(lineResult.totalMonthlySavings).toBeLessThan(0);
+    const sum = lineResult.leverContributions.reduce(
+      (acc, c) => acc + c.monthlySavings,
+      0,
+    );
+    expect(sum).toBeCloseTo(lineResult.totalMonthlySavings, 9);
+    expect(lineResult.optimizedMonthlyCost).toBeCloseTo(
+      lineResult.baselineMonthlyCost - lineResult.totalMonthlySavings,
+      9,
+    );
+  });
+
+  it("describes a cheaper upgrade as money saved, never as a signed 'costs $-X/mo more'", () => {
+    // Review follow-up 1: an upgrade is not automatically more expensive.
+    // Haiku 5.5 pays its long-context surcharge at 120K input tokens
+    // ($0.50/$2.50), which makes it costlier than the cheapest compliant
+    // mid-tier model (DeepSeek V4 Pro, $0.66/$1.98) — so the "quality
+    // upgrade" here is actually a SAVING. The lever stays "upgrade"
+    // (compliance-driven), the saving stays positive, and the detail must
+    // say "less" with a positive magnitude.
+    const result = optimizeWorkload([
+      line({
+        modelId: "claude-haiku-5.5",
+        requiredTier: "mid",
+        requestsPerMonth: 100_000,
+        avgInputTokens: 120_000,
+        avgOutputTokens: 40_000,
+        repeatedPrefixTokens: 0,
+        batchableShare: 0,
+      }),
+    ]);
+    const lineResult = result.lines[0];
+
+    // Compliant mid-tier recommendation — and it is cheaper than today.
+    expect(lineResult.recommendedModel.id).toBe("deepseek-v4-pro");
+    expect(lineResult.recommendedModel.tier).toBe("mid");
+
+    const upgrade = lineResult.leverContributions.find(
+      (c) => c.lever === "upgrade",
+    );
+    expect(upgrade).toBeDefined();
+    // $16,000/mo (haiku + surcharge) → $15,840/mo (deepseek) = +$160 saved.
+    expect(upgrade?.monthlySavings).toBeCloseTo(160, 6);
+    expect(upgrade?.detail).toContain("$160/mo less");
+    expect(upgrade?.detail).not.toContain("$-");
+    expect(upgrade?.detail).not.toContain("more");
+
+    // The line as a whole is a saving, and the identity still holds.
+    expect(lineResult.totalMonthlySavings).toBeGreaterThan(0);
+    const sum = lineResult.leverContributions.reduce(
+      (acc, c) => acc + c.monthlySavings,
+      0,
+    );
+    expect(sum).toBeCloseTo(lineResult.totalMonthlySavings, 9);
+  });
+
+  it("leaves the plain downgrade path untouched when the current model is at or above the floor", () => {
+    const result = optimizeWorkload([line()]); // frontier current, mid floor
+    expect(
+      result.lines[0].leverContributions.some((c) => c.lever === "upgrade"),
+    ).toBe(false);
+    expect(result.lines[0].totalMonthlySavings).toBeGreaterThan(0);
+  });
+
+  it("does not route easy traffic when the floor is frontier (review issue 2)", () => {
+    // Routing 70% of traffic to an open-weight model directly contradicts a
+    // frontier floor: agentic/multi-step work (or anything pinned to frontier)
+    // has no traffic that may run on a small model. The lever must be absent
+    // entirely — not present with a caveat.
+    const result = optimizeWorkload([
+      line({ modelId: "claude-fable-5.2", requiredTier: "frontier" }),
+    ]);
+    expect(
+      result.lines[0].leverContributions.some((c) => c.lever === "routing"),
+    ).toBe(false);
+  });
+
+  it("still routes easy traffic when the floor tolerates a smaller model", () => {
+    // Mid floor (classification-style work): routing is the intended lever
+    // (MODEL_TIERS.md decision #2) and must keep working. claude-opus-5.5 is
+    // mid-tier, so after the downgrade the line still has open-weight
+    // routing headroom (Qwen3.5 9B, $0.17/$0.25, is far below DeepSeek).
+    const result = optimizeWorkload([
+      line({ modelId: "claude-opus-5.5", requiredTier: "mid" }),
+    ]);
+    expect(
+      result.lines[0].leverContributions.some((c) => c.lever === "routing"),
+    ).toBe(true);
+  });
+
+  it("keeps top option #1 === recommendation for under-provisioned lines, priced honestly", () => {
+    const l = line({
+      modelId: "gpt-6-luna",
+      requiredTier: "frontier",
+      repeatedPrefixTokens: 0,
+      batchableShare: 0,
+    });
+    const result = optimizeWorkload([l]);
+    const options = compareTopOptions(l);
+    expect(options[0].model.id).toBe(result.lines[0].recommendedModel.id);
+    // The upgrade costs more, so the delta against the current model is negative.
+    expect(options[0].monthlySavingsVsCurrent).toBeLessThan(0);
+  });
+});
