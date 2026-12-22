@@ -142,7 +142,7 @@ function SignupForm({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-wrap items-start gap-2">
-      <div className="min-w-56 flex-1">
+      <div className="min-w-0 basis-56 grow">
         <label htmlFor={inputId} className="sr-only">
           Email address
         </label>
@@ -415,8 +415,9 @@ export function ReportView({ snapshot, editableLines }: {
         </div>
         <p className="mt-3 text-xs text-slate-500">
           Includes Meterline&apos;s flat 20% committed-capacity discount (
-          {usd(snapshot.totals.meterlineDiscountMonthly)}/mo). Estimates only
-          — actual savings depend on your traffic patterns.
+          {usd(snapshot.totals.meterlineDiscountMonthly)}/mo). Estimates assume cache hits on repeated prefixes and exclude
+          cache writes and storage. DeepSeek uses off-peak rates. Test quality
+          on your own traffic before switching models.
         </p>
       </div>
 
@@ -428,24 +429,23 @@ export function ReportView({ snapshot, editableLines }: {
       {editableLines && showMeterlineBanner && (
         <div className="rounded-xl bg-indigo-600 p-6 text-white shadow-sm">
           <h2 className="text-lg font-semibold">
-            Capture more of this savings with Meterline
+            Discuss your savings with Meterline
           </h2>
           <p className="mt-2 max-w-2xl text-sm text-indigo-100">
             This report already counts Meterline&apos;s flat 20%
             committed-capacity discount — worth{" "}
             {usd(snapshot.totals.meterlineDiscountMonthly)}/month at your
-            volumes. We
-            pass provider volume discounts straight through: no negotiation, no
-            seat licenses, no lock-in beyond the commitment itself. Leave your
-            email and we&apos;ll send a capture plan built from your report.
+            volumes. Request a call to discuss which changes fit your workload
+            and what a capacity commitment would cost.
           </p>
           <div className="mt-4 max-w-xl">
             <SignupForm
+              key={JSON.stringify(editableLines)}
               kind="meterline"
               variant="dark"
               placeholder="you@company.com"
-              buttonLabel="Get my capture plan"
-              successMessage="Thanks — your capture plan is on its way. Check your inbox."
+              buttonLabel="Request a call"
+              successMessage="Your request for a call has been recorded."
             />
           </div>
         </div>
@@ -482,11 +482,12 @@ export function ReportView({ snapshot, editableLines }: {
           </p>
           <div className="mt-2 max-w-xl">
             <SignupForm
+              key={JSON.stringify(editableLines)}
               kind="price-drop"
               variant="light"
               placeholder="you@company.com"
               buttonLabel="Tell me when prices drop"
-              successMessage="You're on the list — we'll email you when pricing moves for the models in your stack."
+              successMessage="Your interest in price-drop alerts has been recorded."
             />
           </div>
         </div>
@@ -533,10 +534,8 @@ export function ReportView({ snapshot, editableLines }: {
             {/* MODEL_TIERS.md decision #1: the task-type floor is never silent */}
             {line.taskType === "agentic-multi-step" && (
               <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Agentic / multi-step work is held to frontier-tier models:
-                public agentic benchmarks (Terminal-Bench, FrontierCode) place
-                only frontier models in the top band, so this line is never
-                downgraded below frontier tier (see MODEL_TIERS.md).
+                Multi-step tasks use frontier models throughout. An early mistake
+                can affect later tool calls, so we skip small-model routing here.
               </p>
             )}
 

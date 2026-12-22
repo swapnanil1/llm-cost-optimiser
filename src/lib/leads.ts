@@ -10,8 +10,8 @@
  * server-only Supabase adapter (src/lib/db/server.ts); this module only
  * validates and rate-limits untrusted input.
  *
- * The rate limiter is still per-process memory (same stopgap as
- * lib/intake/guard.ts) — Phase 5 replaces it with shared atomic counters.
+ * This sliding window sheds burst traffic before the shared database limit.
+ * The route also checks the shared IP and recipient quotas.
  */
 
 export const LEAD_KINDS = [

@@ -1,43 +1,17 @@
-/**
- * POST /api/leads — captures signups from the results-page CTAs:
- *  - kind "meterline":      savings over $1,000/month (capture plan)
- *  - kind "price-drop":     honest branch under $50/month ("tell me when prices drop")
- *  - kind "report-request": save-my-report-by-email CTA (Phase 2)
- *
- * Leads persist durably through the server-only Supabase adapter; contact
- * data never leaves the server side. Abuse protection (assignment
- * requirement): per-IP rate limiting (10 / 10 min) plus email validation.
- *
- * PRIVACY CONTRACT: a duplicate (email, kind) signup gets the EXACT same
- * response as a new one — the API never reveals whether an address was
- * already on file. A failed database write returns 503, never success.
- */
-
+import { clientIp, readBody, reserve } from "@/lib/api-guard";
 import { NextResponse } from "next/server";
 
 import { getReportById, linkLeadToReport, upsertLead } from "@/lib/db/server";
+import { sendReport } from "@/lib/email";
 import { checkLeadRateLimit, validateLeadInput } from "@/lib/leads";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function getClientIp(request: Request): string {
-  // Vercel sets x-forwarded-for; fall back to a shared bucket otherwise.
-  const fwd = request.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return request.headers.get("x-real-ip") ?? "unknown";
-}
-
 export async function POST(request: Request) {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400 },
-    );
-  }
+  const parsedBody = await readBody(request, 4096);
+  if (parsedBody instanceof Response) return parsedBody;
+  const body = parsedBody.value;
 
   const raw =
     typeof body === "object" && body !== null
@@ -60,7 +34,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: validated.error }, { status: 400 });
   }
 
-  const ip = getClientIp(request);
+  const ip = clientIp(request);
   if (!checkLeadRateLimit(ip)) {
     return NextResponse.json(
       { error: "Too many signups from your network. Please try again later." },
@@ -68,6 +42,8 @@ export async function POST(request: Request) {
     );
   }
 
+  const denied = await reserve("leads", ip);
+  if (denied) return denied;
   try {
     const reportId = raw.reportId;
     if (validated.kind === "report-request" || reportId !== undefined) {
@@ -79,6 +55,10 @@ export async function POST(request: Request) {
       }
     }
 
+    if (validated.kind === "report-request") {
+      const limited = await reserve("recipient", validated.email);
+      if (limited) return limited;
+    }
     // created/duplicate is deliberately NOT surfaced: identical responses.
     const { leadId } = await upsertLead({
       email: validated.email,
@@ -90,6 +70,16 @@ export async function POST(request: Request) {
     // Retry both operations safely if the association failed on an earlier try.
     if (typeof reportId === "string") {
       await linkLeadToReport(leadId, reportId);
+      if (validated.kind === "report-request") {
+        try {
+          await sendReport(leadId, reportId.toLowerCase(), validated.email);
+        } catch {
+          return NextResponse.json(
+            { error: "Email could not be confirmed. Your link is saved. Copy it or retry." },
+            { status: 503 },
+          );
+        }
+      }
     }
   } catch {
     // StorageUnavailableError or anything else: never report success.

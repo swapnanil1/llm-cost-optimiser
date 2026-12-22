@@ -4,6 +4,7 @@
  * one (the response never reveals whether an email was already on file), and
  * a failed database write must never return success.
  */
+import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mocks } = vi.hoisted(() => ({
@@ -14,6 +15,13 @@ vi.mock("@/lib/db/server", () => ({
   ...mocks,
 }));
 
+vi.mock("@/lib/api-guard", async (original) => ({
+  ...await original<typeof import("@/lib/api-guard")>(),
+  reserve: vi.fn(async () => null),
+  clientIp: (req: Request) => req.headers.get("x-forwarded-for"),
+}));
+
+vi.mock("@/lib/email", () => ({ sendReport: vi.fn() }));
 const { POST } = await import("@/app/api/leads/route");
 
 function post(
@@ -174,4 +182,35 @@ describe("POST /api/leads", () => {
     expect((await submit()).status).toBe(503);
     expect((await submit()).status).toBe(200);
   });
+});
+
+it("checks the recipient quota before writing or sending", async () => {
+  const { reserve } = await import("@/lib/api-guard");
+  const { sendReport } = await import("@/lib/email");
+  vi.mocked(reserve).mockResolvedValueOnce(null).mockResolvedValueOnce(
+    new NextResponse(null, { status: 429 }),
+  );
+  const res = await post({ ...signup, reportId: REPORT }, "203.0.113.55");
+  expect(res.status).toBe(429);
+  expect(reserve).toHaveBeenLastCalledWith("recipient", signup.email);
+  expect(mocks.upsertLead).not.toHaveBeenCalled();
+  expect(sendReport).not.toHaveBeenCalled();
+});
+
+it("links the report before delivery and never confirms a failed email", async () => {
+  const { sendReport } = await import("@/lib/email");
+  mocks.upsertLead.mockResolvedValue({ leadId: "reader", created: true });
+  vi.mocked(sendReport).mockRejectedValueOnce(new Error("timeout"));
+  const res = await post({ ...signup, reportId: REPORT }, "203.0.113.56");
+  expect(res.status).toBe(503);
+  expect(mocks.linkLeadToReport).toHaveBeenCalledBefore(vi.mocked(sendReport));
+  expect(sendReport).toHaveBeenCalledWith("reader", REPORT, signup.email);
+});
+
+it("keeps call requests and alert signups separate from report delivery", async () => {
+  const { sendReport } = await import("@/lib/email");
+  mocks.upsertLead.mockResolvedValue({ leadId: "reader", created: true });
+  await post({ ...signup, kind: "meterline" }, "203.0.113.57");
+  await post({ ...signup, kind: "price-drop" }, "203.0.113.58");
+  expect(sendReport).not.toHaveBeenCalled();
 });

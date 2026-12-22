@@ -15,7 +15,7 @@ afterEach(() => {
 
 it("shares only on request, retries with the same ID and clears stale links", async () => {
   const save = vi.fn().mockResolvedValueOnce({ ok: false })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ reportUrl: url }) });
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ reportUrl: url, reportId: "test" }) });
   vi.stubGlobal("fetch", save);
   const view = render(<ResultsView lines={[line]} />);
   expect(save).not.toHaveBeenCalled();
@@ -40,4 +40,32 @@ it("renders saved numbers without signup or sharing controls", () => {
   expect(screen.getByText("$123,456")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it.each([49, 50, 1000, 1001])("offers email and the appropriate signup for $%i", amount => {
+  const snapshot = buildReportSnapshot([line]);
+  snapshot.totals.monthlySavings = amount;
+  render(<ReportView snapshot={snapshot} editableLines={[line]} />);
+  expect(screen.getByText("Email my report")).toBeTruthy();
+  expect(!!screen.queryByText("Request a call")).toBe(amount > 1000);
+  expect(!!screen.queryByText("Tell me when prices drop")).toBe(amount < 50);
+});
+
+it("keeps the saved link on email failure and retries without saving twice", async () => {
+  const send = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ reportUrl: url, reportId: "test" }) })
+    .mockResolvedValueOnce({ ok: false, json: async () => ({ error: "Retry email" }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) });
+  vi.stubGlobal("fetch", send);
+  render(<ResultsView lines={[line]} />);
+  fireEvent.change(screen.getByLabelText("Report email address"), { target: { value: "test@example.org" } });
+  fireEvent.change(screen.getByLabelText("Company"), { target: { value: "Example" } });
+  fireEvent.click(screen.getByText("Email my report"));
+  await screen.findByText("Retry email");
+  expect(screen.getByText(url)).toBeTruthy();
+  fireEvent.click(screen.getByText("Email my report"));
+  await screen.findByText(/accepted for delivery/);
+  expect(send.mock.calls.map(c => c[0])).toEqual(["/api/reports","/api/leads","/api/leads"]);
+  expect(JSON.parse(send.mock.calls[1][1].body)).toMatchObject({ reportId: "test", company: "Example" });
+  expect(send.mock.calls[0][1].body).not.toContain("test@example.org");
 });
