@@ -6,25 +6,27 @@
 what you could be paying, and we won't lie to you about the savings." The tests are the
 evidence that the promise is kept. The assignment requires at least 8 tests (≥5 engine
 tests including a proof of no double-counting, ≥2 tests for LLM-output validation).
-This repo has **124**, across eleven files.
+This repo has **148**, across thirteen files.
 
 | File | Tests | Covers |
 |---|---|---|
-| `src/lib/cost-engine/engine.test.ts` | 25 | baseline math, all optimization levers (incl. the honest quality upgrade and its sign-aware wording), no-double-counting proof, determinism, top-3 comparison table, quality-floor enforcement (review issues 1 & 2), input rejection |
+| `src/lib/email.test.ts` | 4 | Missing configuration, accepted and expired requests, timeout retry, provider and database failures |
+| `src/app/api/intake/route.test.ts` | 8 | Body limits, UTF-8, proxy trust, unpriced endpoint, IP and budget denial, timeout accounting, invalid output |
+| `src/lib/cost-engine/engine.test.ts` | 27 | baseline math, all optimization levers (incl. the honest quality upgrade and its sign-aware wording), no-double-counting proof, determinism, top-3 comparison table, quality-floor enforcement (review issues 1 & 2), input rejection |
 | `src/lib/report.test.ts` | 35 | the task-type tier floor, the shared form→engine conversion, versioned snapshot freezing, the server-side report request gate, the preview-validation gate for persisted workloads, and review-fix regressions (upgrades in snapshots, routing floors, unique keys, shared limits) |
-| `src/lib/intake/schema.test.ts` | 10 | rejecting malformed / hallucinated LLM output before it reaches the engine |
+| `src/lib/intake/schema.test.ts` | 11 | rejecting malformed / hallucinated LLM output before it reaches the engine |
 | `src/lib/leads.test.ts` | 8 | email validation (incl. the `report-request` kind and optional company/role/spend-band fields), per-IP rate limiting |
 | `src/lib/workload.test.ts` | 7 | repair semantics for malformed persisted workloads: what is dropped, what is repaired, what is preserved (review follow-up 4) |
 | `src/components/WorkloadForm.test.tsx` | 3 | jsdom component tests for the exact reviewer crash scenarios: null entries and unknown-model lines in persisted storage |
 | `src/lib/db/server.test.ts` | 13 | the server-only Supabase adapter against a fake client: exact query shapes, retry-safe request-id lookups, unique-violation fallbacks, idempotent lead/report linking, and the "unconfigured = StorageUnavailableError, never a client" rule |
-| `src/app/api/reports/route.test.ts` | 8 | POST /api/reports: server-side recomputation (forged totals/emails dropped), APP_URL-built links, fail-fast on missing APP_URL, 503-never-success on write failure, retry→same URL |
+| `src/app/api/reports/route.test.ts` | 9 | POST /api/reports: server-side recomputation (forged totals/emails dropped), APP_URL-built links, fail-fast on missing APP_URL, 503-never-success on write failure, retry→same URL |
 | `src/app/report/[id]/page.test.ts` | 3 | Absolute social preview links and extra-cost wording, missing reports, and database outages. |
-| `src/components/ShareReport.test.tsx` | 2 | Explicit creation, retry, copy and reset on workload changes. Read-only reports use saved figures and hide forms. |
-| `src/app/api/leads/route.test.ts` | 10 | POST /api/leads: durable writes, duplicate answers identically (no email-existence leak), 503-never-success, 400 on junk, per-IP 429 |
+| `src/components/ShareReport.test.tsx` | 7 | Explicit creation, retry, copy and reset on workload changes. Read-only reports use saved figures and hide forms. |
+| `src/app/api/leads/route.test.ts` | 13 | POST /api/leads: durable writes, duplicate answers identically (no email-existence leak), 503-never-success, 400 on junk, per-IP 429 |
 
 ---
 
-## Cost engine — `engine.test.ts` (25 tests)
+## Cost engine — `engine.test.ts` (27 tests)
 
 | # | Test | What it proves |
 |---|---|---|
@@ -118,7 +120,7 @@ tests run identically on server and in CI.
 
 ---
 
-## LLM intake validation — `schema.test.ts` (10 tests)
+## LLM intake validation — `schema.test.ts` (11 tests)
 
 The intake form lets an LLM translate plain English into a workload. **The LLM's output
 is treated as untrusted input** — exactly like user form data — and every field is
@@ -224,7 +226,7 @@ for the separate live verification.
 
 ---
 
-## API routes — `api/reports/route.test.ts` (8) + `api/leads/route.test.ts` (10)
+## API routes — `api/reports/route.test.ts` (9) + `api/leads/route.test.ts` (13)
 
 Route-level tests with the Supabase adapter mocked (offline). They pin the two
 contracts the assignment cares about most: **a forged body can't fabricate a
@@ -257,11 +259,23 @@ report**, and **a failed database write never returns success**.
 
 The local production build saved a synthetic report to hosted Supabase. Retrying the request returned the same ID. Two identical report signups produced one lead and one association. After an app restart, the public page showed the saved annual figure and returned a PNG preview. The HTML omitted the test email and request ID. Direct reads with the publishable key failed on all three tables. The synthetic lead and report were removed after the check. This manual test is separate from the offline suite.
 
+## Local production checks — 2026-12-22
+
+- Engine tests 26–27 verify long-context output rates and exclude duplicate off-peak and batch savings. Intake schema test 11 rejects fractional counts.
+- ShareReport tests 3–6 cover monthly savings of $49, $50, $1,000 and $1,001. Test 7 preserves the link and optional profile on retry. Reports R9 rejects oversized bodies. Leads L11–L13 cover recipient limits, association before send, and no report mail for other signup kinds.
+- Email tests use a fake Resend endpoint. They check a canonical URL, matching retry keys, provider acceptance, rejection, timeout and failed status recording. The intake tests mock the database and model provider. See ARCHITECTURE.md for the reservation calculation.
+- Local PostgreSQL accepted exactly five of 50 concurrent 1,000-microdollar requests with 5,000 microdollars remaining across 20 connections. Moving the counter to the previous UTC day renewed the budget. All four ten-minute limits held. An isolated PGlite run also checked denied anonymous access and expired and accepted delivery states.
+- A Chromium run at 320px used the production build with a local database adapter and simulated OpenAI and Resend responses. It checked keyboard submission, invalid output, manual fallback, editable AI suggestions, two lines, reload, signup visibility, email failure, retry, one report and a private-contact-free public page.
+- Local mobile Lighthouse on / and /analyze scored 100 for performance, accessibility and best practices in this run. Public hosting and physical devices remain untested.
+
+## Hosted migration checks — 2026-12-22
+
+The production build saved and reopened a synthetic report against hosted Supabase. The server could read the usage counters and delivery columns. Public requests were denied on both tables. The budget function refused a reservation larger than $5. A synthetic delivery went from pending to failed, allowed retry, then suppressed another attempt after simulated acceptance. The temporary report and lead were removed. This check did not send an email.
+
+A separate live Resend test returned a provider receipt and recorded acceptance in Supabase. The saved report opened on localhost.
+
 ## Known gaps (honest list)
 
-- `src/lib/intake/guard.ts` (rate limiting + the $5/day spend cap) has no unit tests yet —
-  it keeps in-memory state and needs time injection to test properly. Planned next.
-- Check the deployed site on physical mobile devices. Local Chromium checks covered 320, 360, 390 and 1280px report widths, clipboard feedback, matching totals in fresh sessions, distinct PNG previews and missing URLs. These used a local HTTP adapter backed by PGlite.
-- No integration test for the `/api/intake` route itself (timeout, 503 fallback).
-- The per-IP rate limiters (leads, intake) are still per-process in-memory stopgaps — Phase 5 replaces them with shared atomic counters; multi-instance deployments would need that before launch.
-- No end-to-end test of the results-page → `/api/reports` → `/report/[id]` flow against hosted Supabase yet.
+- Test live extraction with a dedicated key.
+- Confirm inbox delivery and check that the link opens from a different device after deployment.
+- Repeat the browser flow and mobile Lighthouse checks on the deployed site when public deployment is authorized.
