@@ -104,3 +104,9 @@ describe("validateIntakeResponse", () => {
     if (!out.ok) expect(out.errors.length).toBeGreaterThanOrEqual(2);
   });
 });
+it("rejects fractional counts before they can enter the integer workload editor", () => {
+  const result = validateIntakeResponse(validResponse([
+    validLine({ requestsPerMonth: { value: 1.5, inferred: true } }),
+  ]));
+  expect(result.ok).toBe(false);
+});

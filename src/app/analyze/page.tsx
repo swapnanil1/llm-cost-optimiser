@@ -1,5 +1,6 @@
 "use client";
 
+import { usePersistentWorkload } from "@/lib/use-persistent-workload";
 import { useState } from "react";
 import { WorkloadForm } from "@/components/WorkloadForm";
 import { ResultsView } from "@/components/ResultsView";
@@ -7,6 +8,7 @@ import { IntakePanel } from "@/components/IntakePanel";
 import type { WorkloadLineForm } from "@/lib/workload";
 
 export default function AnalyzePage() {
+  const [draft, setDraft] = usePersistentWorkload();
   const [lines, setLines] = useState<WorkloadLineForm[] | null>(null);
 
   return (
@@ -21,14 +23,18 @@ export default function AnalyzePage() {
       </p>
 
       <div className="mt-6">
-        <IntakePanel onAccept={setLines} />
+        <IntakePanel onAccept={(values) => {
+          setLines(null);
+          setDraft(values);
+          document.getElementById("workload-editor")?.focus();
+        }} />
       </div>
 
-      <div className="mt-6">
+      <div id="workload-editor" tabIndex={-1} className="mt-6">
         <WorkloadForm onAnalyze={setLines} />
       </div>
 
-      {lines && (
+      {lines && lines === draft && (
         <div className="mt-10">
           <ResultsView lines={lines} />
         </div>

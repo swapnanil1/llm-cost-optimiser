@@ -78,6 +78,7 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
   function handleAccept() {
     if (!result) return;
     onAccept(intakeToWorkloadLines(result));
+    setPhase("idle");
   }
 
   if (phase === "review" && result) {
@@ -91,7 +92,7 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
           <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
             inferred
           </span>{" "}
-          were not stated in your description — edit anything that looks off.
+          were estimated. Replace the form below to edit these values before calculating.
         </p>
 
         {result.notes.length > 0 && (
@@ -130,7 +131,7 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
             onClick={handleAccept}
             className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700"
           >
-            Use these values
+            Replace form with these values
           </button>
           <button
             type="button"

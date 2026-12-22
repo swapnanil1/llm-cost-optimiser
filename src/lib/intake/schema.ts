@@ -108,7 +108,7 @@ function validateNumberField(
     name,
     (v): v is number =>
       typeof v === "number" &&
-      Number.isFinite(v) &&
+      Number.isSafeInteger(v) &&
       v >= bounds.min &&
       v <= bounds.max,
   );

@@ -69,6 +69,7 @@ function NumberField({
       <div className="mt-1 flex items-center gap-2">
         <input
           type="number"
+          required
           value={Number.isNaN(value) ? "" : value}
           min={min}
           max={max}
@@ -224,7 +225,7 @@ function LineCard({
           value={line.requestsPerMonth}
           min={0}
           max={REQUESTS_PER_MONTH_MAX}
-          step={1_000}
+          step={1}
           onChange={(n) => set("requestsPerMonth", n)}
         />
 
@@ -233,7 +234,7 @@ function LineCard({
           value={line.avgInputTokens}
           min={0}
           max={TOKENS_MAX}
-          step={100}
+          step={1}
           onChange={(n) => set("avgInputTokens", n)}
         />
 
@@ -242,7 +243,7 @@ function LineCard({
           value={line.avgOutputTokens}
           min={0}
           max={TOKENS_MAX}
-          step={100}
+          step={1}
           onChange={(n) => set("avgOutputTokens", n)}
         />
       </div>
