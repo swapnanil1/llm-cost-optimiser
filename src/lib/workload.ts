@@ -41,17 +41,8 @@ export function requiredTierFor(
   }
 }
 
-/**
- * Minimum tier each task type may be downgraded to, sourced from
- * MODEL_TIERS.md "Tier placements per task type": every task type except
- * agentic/multi-step lists budget-tier options ("fine for classification /
- * extraction and easy chat", budget rows for summarisation, code generation
- * and RAG/Q&A). Agentic/multi-step is frontier-only because public agentic
- * benchmarks (Terminal-Bench, FrontierCode) show a clear gap between
- * frontier models and everything else on multi-step tool use —
- * MODEL_TIERS.md decision #1: "the engine only recommends frontier models
- * for this task type".
- */
+/** Multi-step tasks have a stricter floor because errors can propagate
+ * across tool calls. See MODEL_TIERS.md for assumptions and evidence. */
 export const TASK_TYPE_MIN_TIER: Record<TaskType, ModelTier> = {
   chat: "budget",
   "classification-extraction": "budget",
@@ -89,7 +80,7 @@ export const TOKENS_MAX = 10_000_000;
  * quality requirement and the task-type floor from MODEL_TIERS.md.
  *
  * Without this, "cheapest that works" on an agentic line would recommend
- * budget models that public benchmarks place outside the top band — the
+ * budget models below our chosen multi-step quality floor — the
  * quality answer alone can't express "this task type needs frontier".
  * The results page shows the frontier requirement on agentic lines so the
  * floor is never silent (MODEL_TIERS.md decision #1).

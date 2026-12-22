@@ -33,8 +33,8 @@
  *      never claimed on a model we replaced.
  *   2. Caching    — price the repeated prefix at the recommended model's real
  *                   cached-input rate. Cache-write surcharges are ignored
- *                   (conservative for short-lived workloads; documented).
- *   3. Batch      — 50% off the user-declared batchable share of traffic,
+ *                   (this can overestimate savings).
+ *   3. Batch      — 50% off eligible batch traffic outside DeepSeek,
  *                   applied on top of caching (batch discounts the remaining
  *                   per-request cost, so the two compose without overlap).
  *   4. Routing    — route EASY_SHARE of requests to the cheapest open-weight
@@ -48,9 +48,9 @@
  *                   Applied last so the discount is never compounded with
  *                   lever savings on the same dollars twice.
  *
- * Assumptions (documented in BUILD_LOG.md / MODEL_TIERS.md):
- *   - EASY_SHARE = 0.7: industry routing gateways typically report 60–80% of
- *     production traffic is "easy" (short, templated, low-reasoning) requests.
+ * Assumptions (see PRICING_SOURCES.md and MODEL_TIERS.md):
+ *   - EASY_SHARE = 0.7: scenario assumption, not a measured share of
+ *     short, templated requests.
  *   - Cache-write surcharges (Anthropic 1.25x/2x, OpenAI 1.25x/2.5x) are not
  *     modeled; only cache-read savings are counted.
  *   - DeepSeek prices are off-peak; peak hours (2x) are noted, not scheduled.
@@ -174,14 +174,14 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
       contributions.push({
         lever: "caching",
         monthlySavings: stateCost - cachedCost,
-        detail: `Cache ${line.repeatedPrefixTokens.toLocaleString()} repeated input tokens per request at ${recommended.name}'s cached rate ($${recommended.cachedInputPrice}/1M).`,
+        detail: `Cache ${line.repeatedPrefixTokens.toLocaleString()} repeated input tokens per request at ${recommended.name}'s cached rate ($${cachePrice(recommended, line.avgInputTokens)}/1M).`,
       });
       stateCost = cachedCost;
     }
   }
 
   // ── Lever 3: batch ───────────────────────────────────────────────────────
-  if (line.batchableShare > 0) {
+  if (line.batchableShare > 0 && recommended.provider !== "DeepSeek") {
     const batchedCost = monthlyCost(recommended, line, {
       cachedPrefixTokens: line.repeatedPrefixTokens,
       batchableShare: line.batchableShare,
@@ -214,7 +214,7 @@ function optimizeLine(line: WorkloadLineInput): LineResult {
       contributions.push({
         lever: "routing",
         monthlySavings: stateCost - routedCost,
-        detail: `Route ${Math.round(EASY_SHARE * 100)}% of easy requests to ${routeTarget.name}; the rest stay on ${recommended.name}. (Assumed split: 70/30 — most production traffic is short, templated requests.)`,
+        detail: `Route ${Math.round(EASY_SHARE * 100)}% of easy requests to ${routeTarget.name}; the rest stay on ${recommended.name}. (Assumes 70% of requests are short and templated. Validate this against your traffic.)`,
       });
       stateCost = routedCost;
     }
@@ -289,7 +289,7 @@ function monthlyCost(
   const { input, output } = pricesForPromptSize(model, line.avgInputTokens);
   const cached = Math.min(opts.cachedPrefixTokens ?? 0, line.avgInputTokens);
   const freshInput = line.avgInputTokens - cached;
-  const cachedRate = model.cachedInputPrice ?? input;
+  const cachedRate = cachePrice(model, line.avgInputTokens) ?? input;
 
   let perRequest =
     (freshInput * input + cached * cachedRate + line.avgOutputTokens * output) /
@@ -304,6 +304,13 @@ function monthlyCost(
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+function cachePrice(model: ModelPricing, tokens: number) {
+  const long = model.longContext;
+  return long && tokens > long.aboveInputTokens
+    ? long.cachedInputPrice ?? model.cachedInputPrice
+    : model.cachedInputPrice;
+}
 
 /** Per-1M prices that actually apply for a model at this prompt size. */
 function pricesForPromptSize(

@@ -22,6 +22,7 @@ export type CachingSupport =
 export interface LongContextSurcharge {
   /** Prompts with MORE THAN this many input tokens pay the surcharge rates. */
   aboveInputTokens: number;
+  cachedInputPrice?: number;
   /** Input price per 1M tokens when the surcharge applies. */
   inputPrice: number;
   /** Output price per 1M tokens when the surcharge applies. */
@@ -52,14 +53,14 @@ export interface ModelPricing {
 
 /**
  * Batch pricing multiplier. OpenAI, Anthropic, Google, Mistral and Together
- * all publish a 50% batch discount, so the engine applies it uniformly.
+ * offer batch pricing. DeepSeek off-peak rates receive no further discount.
  */
 export const BATCH_DISCOUNT = 0.5;
 
 /** Meterline's flat committed-capacity discount (assignment spec). */
 export const METERLINE_DISCOUNT = 0.2;
 
-export const CHECKED_AT = "2026-12-19";
+export const CHECKED_AT = "2026-12-22";
 
 export const MODELS: readonly ModelPricing[] = [
   // ── Frontier tier ────────────────────────────────────────────────────────
@@ -83,21 +84,21 @@ export const MODELS: readonly ModelPricing[] = [
     inputPrice: 8,
     outputPrice: 40,
     caching: "automatic",
-    cachedInputPrice: 0.8, // ~10% of input
-    longContext: { aboveInputTokens: 272_000, inputPrice: 16, outputPrice: 80 },
+    cachedInputPrice: 0.4,
+    longContext: { aboveInputTokens: 272_000, inputPrice: 16, outputPrice: 60, cachedInputPrice: 0.8 },
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     checkedAt: CHECKED_AT,
   },
   {
-    id: "gemini-4-argon",
-    name: "Gemini 4 Argon",
+    id: "gemini-4-carbon",
+    name: "Gemini Carbon",
     provider: "Google",
     tier: "frontier",
     inputPrice: 4,
     outputPrice: 20,
     caching: "automatic",
     cachedInputPrice: 0.2, // implicit caching only
-    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    sourceUrl: "https://aistudio.google.com/docs/pricing",
     checkedAt: CHECKED_AT,
   },
 
@@ -134,8 +135,8 @@ export const MODELS: readonly ModelPricing[] = [
     inputPrice: 2,
     outputPrice: 10,
     caching: "automatic",
-    cachedInputPrice: 0.2,
-    longContext: { aboveInputTokens: 272_000, inputPrice: 4, outputPrice: 20 },
+    cachedInputPrice: 0.1,
+    longContext: { aboveInputTokens: 272_000, inputPrice: 4, outputPrice: 15, cachedInputPrice: 0.2 },
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     checkedAt: CHECKED_AT,
   },
@@ -148,8 +149,8 @@ export const MODELS: readonly ModelPricing[] = [
     outputPrice: 12,
     caching: "automatic",
     cachedInputPrice: 0.2,
-    longContext: { aboveInputTokens: 200_000, inputPrice: 4, outputPrice: 18 },
-    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    longContext: { aboveInputTokens: 200_000, inputPrice: 4, outputPrice: 18, cachedInputPrice: 0.4 },
+    sourceUrl: "https://aistudio.google.com/docs/pricing",
     checkedAt: CHECKED_AT,
   },
   {
@@ -187,7 +188,7 @@ export const MODELS: readonly ModelPricing[] = [
     outputPrice: 0.5,
     caching: "explicit",
     cachedInputPrice: 0.01, // 0.1x read rate
-    longContext: { aboveInputTokens: 100_000, inputPrice: 0.5, outputPrice: 2.5 },
+    longContext: { aboveInputTokens: 100_000, inputPrice: 0.5, outputPrice: 2.5, cachedInputPrice: 0.05 },
     sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
     checkedAt: CHECKED_AT,
   },
@@ -200,6 +201,7 @@ export const MODELS: readonly ModelPricing[] = [
     outputPrice: 0.5,
     caching: "automatic",
     cachedInputPrice: 0.01,
+    longContext: { aboveInputTokens: 272_000, inputPrice: 0.2, outputPrice: 0.75, cachedInputPrice: 0.02 },
     sourceUrl: "https://developers.openai.com/api/docs/pricing",
     checkedAt: CHECKED_AT,
   },
@@ -212,7 +214,7 @@ export const MODELS: readonly ModelPricing[] = [
     outputPrice: 0.4,
     caching: "automatic",
     cachedInputPrice: 0.01,
-    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    sourceUrl: "https://aistudio.google.com/docs/pricing",
     checkedAt: CHECKED_AT,
   },
   {
@@ -224,7 +226,7 @@ export const MODELS: readonly ModelPricing[] = [
     outputPrice: 3.75,
     caching: "automatic",
     cachedInputPrice: 0.075,
-    sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    sourceUrl: "https://aistudio.google.com/docs/pricing",
     checkedAt: CHECKED_AT,
   },
   {
@@ -273,7 +275,7 @@ export const MODELS: readonly ModelPricing[] = [
     inputPrice: 0.33,
     outputPrice: 0.71,
     caching: "automatic",
-    cachedInputPrice: 0.17,
+    cachedInputPrice: 0.165,
     sourceUrl: "https://console.groq.com/docs/models",
     checkedAt: CHECKED_AT,
   },
@@ -285,7 +287,7 @@ export const MODELS: readonly ModelPricing[] = [
     inputPrice: 0.17,
     outputPrice: 0.36,
     caching: "automatic",
-    cachedInputPrice: 0.09,
+    cachedInputPrice: 0.085,
     sourceUrl: "https://console.groq.com/docs/models",
     checkedAt: CHECKED_AT,
   },

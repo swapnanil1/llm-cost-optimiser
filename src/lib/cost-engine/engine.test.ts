@@ -43,7 +43,7 @@ describe("optimizeWorkload", () => {
   });
 
   it("applies the long-context surcharge when prompts exceed the threshold", () => {
-    // GPT-6.3 Astra: >272K input tokens pays $16/$80 instead of $8/$40.
+    // GPT-6.3 Astra: >272K input tokens pays $16/$60 instead of $8/$40.
     const longLine = line({
       modelId: "gpt-6.3-astra",
       requiredTier: "frontier",
@@ -53,7 +53,7 @@ describe("optimizeWorkload", () => {
       batchableShare: 0,
     });
     const result = optimizeWorkload([longLine]);
-    const perRequest = (300_000 * 16 + 10_000 * 80) / 1_000_000;
+    const perRequest = (300_000 * 16 + 10_000 * 60) / 1_000_000;
     expect(result.lines[0].baselineMonthlyCost).toBeCloseTo(
       perRequest * 1_000_000,
       6,
@@ -105,7 +105,7 @@ describe("optimizeWorkload", () => {
         batchableShare: 0,
       }),
       line({
-        modelId: "gemini-4-argon",
+        modelId: "gemini-4-carbon",
         requiredTier: "mid",
         repeatedPrefixTokens: 5_000,
         batchableShare: 1,
@@ -146,7 +146,7 @@ describe("optimizeWorkload", () => {
   });
 
   it("applies the batch discount only to the batchable share", () => {
-    const halfBatch = optimizeWorkload([line({ batchableShare: 0.5 })]);
+    const halfBatch = optimizeWorkload([line({ requiredTier: "budget", batchableShare: 0.5 })]);
     const result = halfBatch.lines[0];
     const batchLever = result.leverContributions.find(
       (c) => c.lever === "batch",
@@ -437,4 +437,17 @@ describe("quality-floor enforcement (review issues 1 & 2)", () => {
     // The upgrade costs more, so the delta against the current model is negative.
     expect(options[0].monthlySavingsVsCurrent).toBeLessThan(0);
   });
+});
+it("switches all three GPT models to long rates above 272k input tokens", () => {
+  const lines = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna"].map(modelId =>
+    line({ modelId, requestsPerMonth: 1000000, avgInputTokens: 272001, avgOutputTokens: 100 }));
+  const result = optimizeWorkload(lines);
+  const expected = [272001 * 16 + 6000, 272001 * 4 + 1500, 272001 * 0.2 + 75];
+  result.lines.forEach((item, i) => expect(item.baselineMonthlyCost).toBeCloseTo(expected[i]));
+});
+
+it("does not stack an unsupported batch discount on DeepSeek off-peak prices", () => {
+  const result = optimizeWorkload([line({ modelId: "deepseek-v4-pro", batchableShare: 1 })]);
+  expect(result.lines[0].recommendedModel.id).toBe("deepseek-v4-pro");
+  expect(result.lines[0].leverContributions.some(c => c.lever === "batch")).toBe(false);
 });
