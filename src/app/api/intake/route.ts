@@ -1,26 +1,4 @@
-/**
- * POST /api/intake — the only LLM call in the product.
- *
- * Takes a plain-English workload description, calls an LLM (OpenAI-compatible
- * chat completions API) with the intake system prompt, validates the JSON
- * response against the schema in code, and returns the structured lines for
- * user review. On any failure (missing key, timeout, invalid JSON, schema
- * violation, rate limit, spend cap) it returns a non-200 with a clear message
- * so the client can fall back to the manual form.
- *
- * Cost safety (assignment requirement: never more than $5/day on the key):
- * - MAX_INTAKE_INPUT_LENGTH caps input size before the call.
- * - Per-IP rate limiting (5 requests / 10 min).
- * - In-memory daily spend cap tracking ($5/day estimated).
- * - The real hard cap is set on the provider key itself ($5/day limit in the
- *   provider dashboard) — documented in BUILD_LOG.md.
- *
- * Provider config via env vars (no secrets in the repo):
- * - INTAKE_LLM_BASE_URL  (default https://api.openai.com/v1)
- * - INTAKE_LLM_API_KEY   (required; request 503s without it)
- * - INTAKE_LLM_MODEL     (default gpt-4o-mini)
- */
-
+import { clientIp, readBody, reserve } from "@/lib/api-guard";
 import { NextResponse } from "next/server";
 import {
   MAX_INTAKE_INPUT_LENGTH,
@@ -30,40 +8,22 @@ import {
   INTAKE_SYSTEM_PROMPT,
   buildIntakeUserPrompt,
 } from "@/lib/intake/prompt";
-import {
-  checkRateLimit,
-  checkSpendCap,
-  recordSpend,
-} from "@/lib/intake/guard";
-
+import { intakeReservation, MAX_TOKENS } from "@/lib/intake/guard";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const REQUEST_TIMEOUT_MS = 20_000;
-const MAX_TOKENS = 1_500;
+
 
 interface ChatCompletionResponse {
   choices?: Array<{ message?: { content?: string } }>;
 }
 
-function getClientIp(request: Request): string {
-  // Vercel sets x-forwarded-for; fall back to a shared bucket otherwise.
-  const fwd = request.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return request.headers.get("x-real-ip") ?? "unknown";
-}
-
 export async function POST(request: Request) {
   // --- Abuse protection: input length, rate limit, spend cap ---
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400 },
-    );
-  }
+  const parsedBody = await readBody(request, 24576);
+  if (parsedBody instanceof Response) return parsedBody;
+  const body = parsedBody.value;
 
   const description =
     typeof body === "object" && body !== null
@@ -82,27 +42,6 @@ export async function POST(request: Request) {
         error: `Description is too long (max ${MAX_INTAKE_INPUT_LENGTH} characters). Please trim it.`,
       },
       { status: 400 },
-    );
-  }
-
-  const ip = getClientIp(request);
-  if (!checkRateLimit(ip)) {
-    return NextResponse.json(
-      {
-        error:
-          "Too many intake requests from your network. Please try again in a few minutes, or use the manual form below.",
-      },
-      { status: 429 },
-    );
-  }
-
-  if (!checkSpendCap()) {
-    return NextResponse.json(
-      {
-        error:
-          "Today's AI intake budget is exhausted (daily cap reached). Please use the manual form — it works just as well.",
-      },
-      { status: 503 },
     );
   }
 
@@ -125,7 +64,22 @@ export async function POST(request: Request) {
   const model = process.env.INTAKE_LLM_MODEL ?? "gpt-4o-mini";
 
   // --- LLM call (the only one in the product) ---
-  recordSpend(); // count the attempt against the daily cap
+  const payload = JSON.stringify({
+    model,
+    temperature: 0,
+    max_tokens: MAX_TOKENS,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: INTAKE_SYSTEM_PROMPT },
+      { role: "user", content: buildIntakeUserPrompt(description) },
+    ],
+  });
+  const cost = intakeReservation(baseUrl, model, payload);
+  if (!cost) return NextResponse.json(
+    { error: "AI pricing is unverified. Use the manual form below." }, { status: 503 },
+  );
+  const denied = await reserve("intake", clientIp(request)) ?? await reserve("ai", "global", cost);
+  if (denied) return denied;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -138,16 +92,8 @@ export async function POST(request: Request) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        max_tokens: MAX_TOKENS,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: INTAKE_SYSTEM_PROMPT },
-          { role: "user", content: buildIntakeUserPrompt(description) },
-        ],
-      }),
+      body: payload,
+      redirect: "error",
       signal: controller.signal,
     });
 

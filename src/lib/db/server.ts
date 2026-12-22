@@ -47,7 +47,7 @@ export function __resetDbClientForTests(): void {
   cachedClient = null;
 }
 
-function getClient(): SupabaseClient {
+export function getClient(): SupabaseClient {
   if (cachedClient) return cachedClient;
   const url = process.env.SUPABASE_URL?.trim() || process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const key = process.env.SUPABASE_SECRET_KEY?.trim();

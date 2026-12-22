@@ -1,21 +1,4 @@
-/**
- * POST /api/reports — explicit "save / share this report" (Phase 2).
- *
- * The client sends the validated workload lines plus a client-generated
- * request id (crypto.randomUUID()). The server RECOMPUTES the report snapshot
- * from those lines via the shared pure spine (src/lib/report.ts), so a forged
- * body can never inject totals, emails or company names — unknown keys are
- * dropped by validateReportRequest and the snapshot shape is fixed.
- *
- * Persistence is once-per-request-id: a retry resolves to the same report.
- * The returned URL is built from the trusted APP_URL env, never from the
- * request origin. A failed database write returns 503 — never success.
- *
- * NOTE: the public /report/[id] page itself lands in Phase 3; this endpoint
- * only creates and links the report. Rate limiting / abuse protection for
- * this endpoint is Phase 5 work (shared atomic counters); today the caps in
- * validateReportRequest (max lines, bounded integers/shares) bound each call.
- */
+import { clientIp, readBody, reserve } from "@/lib/api-guard";
 import { NextResponse } from "next/server";
 
 import { saveReport } from "@/lib/db/server";
@@ -32,15 +15,9 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 export async function POST(request: Request) {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400 },
-    );
-  }
+  const parsedBody = await readBody(request, 32768);
+  if (parsedBody instanceof Response) return parsedBody;
+  const body = parsedBody.value;
 
   if (!isRecord(body)) {
     return NextResponse.json(
@@ -79,6 +56,8 @@ export async function POST(request: Request) {
   }
 
   // Recompute from validated lines — the client's numbers are never trusted.
+  const denied = await reserve("reports", clientIp(request));
+  if (denied) return denied;
   const snapshot = buildReportSnapshot(validated.lines);
 
   try {

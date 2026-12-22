@@ -20,6 +20,12 @@ vi.mock("@/lib/db/server", () => ({
   saveReport: mocks.saveReport,
 }));
 
+vi.mock("@/lib/api-guard", async (original) => ({
+  ...await original<typeof import("@/lib/api-guard")>(),
+  reserve: vi.fn(async () => null),
+  clientIp: (req: Request) => req.headers.get("x-forwarded-for"),
+}));
+
 const { POST } = await import("@/app/api/reports/route");
 
 const REPORT_ID = "3f2a8d1e-0000-4000-8000-a1b2c3d4e5f6";
@@ -170,4 +176,10 @@ describe("POST /api/reports", () => {
       reportUrl: `${APP_URL}/report/${REPORT_ID}`,
     });
   });
+});
+
+it("refuses an oversized request before validation or storage", async () => {
+  const res = await post({ lines: [formLine()], requestId: REQUEST_ID, extra: "x".repeat(33000) });
+  expect(res.status).toBe(413);
+  expect(mocks.saveReport).not.toHaveBeenCalled();
 });
