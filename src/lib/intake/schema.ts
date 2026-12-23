@@ -1,7 +1,7 @@
 /**
  * Schema validation for LLM intake output.
  *
- * The intake prompt asks the model for JSON matching `IntakeLine`. This module
+ * The server expands compact provider output to `IntakeLine`. This module
  * validates the raw parsed JSON against that schema *in code* (assignment
  * requirement: "structured output validated against a schema in code").
  *
@@ -247,4 +247,36 @@ export function validateIntakeResponse(
     : [];
 
   return { ok: true, result: { lines, notes } };
+}
+
+const fields = [
+  "modelId", "taskType", "qualityRequirement", "requestsPerMonth",
+  "avgInputTokens", "avgOutputTokens", "repeatedPrefixShare", "batchableShare",
+] as const satisfies readonly (keyof IntakeLine)[];
+
+/** Expand the compact wire format without losing per-field provenance. */
+export function parseExtraction(content: unknown): IntakeResult | null {
+  if (typeof content !== "string") return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content);
+  } catch {
+    return null;
+  }
+  if (!isRecord(raw) || !Array.isArray(raw.lines) || raw.lines.length > MAX_INTAKE_LINES) {
+    return null;
+  }
+  const lines = [];
+  for (const line of raw.lines) {
+    if (!isRecord(line)) return null;
+    const inferred = line.inferred;
+    if (!Array.isArray(inferred) || !inferred.every(key => isOneOf(key, fields))) {
+      return null;
+    }
+    lines.push(Object.fromEntries(fields.map(key => [
+      key, { value: line[key], inferred: inferred.includes(key) },
+    ])));
+  }
+  const checked = validateIntakeResponse({ lines, notes: raw.notes });
+  return checked.ok ? checked.result : null;
 }

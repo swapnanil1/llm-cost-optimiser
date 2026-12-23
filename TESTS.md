@@ -6,12 +6,13 @@
 what you could be paying, and we won't lie to you about the savings." The tests are the
 evidence that the promise is kept. The assignment requires at least 8 tests (≥5 engine
 tests including a proof of no double-counting, ≥2 tests for LLM-output validation).
-This repo has **148**, across thirteen files.
+This repo has **171**, across fourteen files.
 
 | File | Tests | Covers |
 |---|---|---|
+| `src/components/IntakePanel.test.tsx` | 5 | Each of three sample buttons sends only the sample, preserves the draft and offers valid fallback data. Review requires confirmation. Custom extraction blocks duplicate submissions. |
 | `src/lib/email.test.ts` | 4 | Missing configuration, accepted and expired requests, timeout retry, provider and database failures |
-| `src/app/api/intake/route.test.ts` | 8 | Body limits, UTF-8, proxy trust, unpriced endpoint, IP and budget denial, timeout accounting, invalid output |
+| `src/app/api/intake/route.test.ts` | 26 | Body limits, UTF-8, proxy trust, fixed endpoints, Gemini priority, cooldown, key errors, failover, per-attempt budget, IP denial, provenance and invalid output |
 | `src/lib/cost-engine/engine.test.ts` | 27 | baseline math, all optimization levers (incl. the honest quality upgrade and its sign-aware wording), no-double-counting proof, determinism, top-3 comparison table, quality-floor enforcement (review issues 1 & 2), input rejection |
 | `src/lib/report.test.ts` | 35 | the task-type tier floor, the shared form→engine conversion, versioned snapshot freezing, the server-side report request gate, the preview-validation gate for persisted workloads, and review-fix regressions (upgrades in snapshots, routing floors, unique keys, shared limits) |
 | `src/lib/intake/schema.test.ts` | 11 | rejecting malformed / hallucinated LLM output before it reaches the engine |
@@ -274,8 +275,12 @@ The production build saved and reopened a synthetic report against hosted Supaba
 
 A separate live Resend test returned a provider receipt and recorded acceptance in Supabase. The saved report opened on localhost.
 
+## Public deployment checks — 2026-12-23
+
+The [home page](https://llm-cost-optimiser-one.vercel.app/) and [workload editor](https://llm-cost-optimiser-one.vercel.app/analyze) both returned HTTP 200. Mobile Lighthouse measured 100 for performance, accessibility and best practices on each in this run, before the sample buttons were deployed. A synthetic report saved successfully, opened on the production domain and returned a PNG social preview. The test report was removed.
+
 ## Known gaps (honest list)
 
-- Test live extraction with a dedicated key.
+- Test Gemini and OpenAI failover live once keys have usable quota. The new route tests simulate both providers. A sample request returned HTTP 502 in production. The local provider reported exhausted credits.
 - Confirm inbox delivery and check that the link opens from a different device after deployment.
-- Repeat the browser flow and mobile Lighthouse checks on the deployed site when public deployment is authorized.
+- Repeat the sample flow and mobile Lighthouse checks on the final deployment.

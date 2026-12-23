@@ -53,13 +53,15 @@ The email request times out after eight seconds. A receipt from Resend means acc
 
 The server counts bytes while reading the stream. For Vercel it uses the [platform forwarding header](https://vercel.com/docs/headers/request-headers). Other environments share one local bucket until a trusted proxy is configured. The SQL function stores hashed subjects and uses database time in fixed windows. Boundary bursts are possible. Lead capture also checks a process-local sliding window. If shared checks cannot run, protected requests return 503 and manual calculations remain available.
 
-Before every paid call the app reserves an integer number of millionths of a dollar against a global $5 UTC-day limit. The only priced combination is standard text [GPT-4o mini](https://developers.openai.com/api/docs/models/gpt-4o-mini) on the OpenAI endpoint. With $0.15 input and $0.60 output per million tokens, the reservation is the ceiling of
+AI intake checks the IP once per submission. With both keys configured the server sends the description to Gemini first. It can send the same description to OpenAI after a provider timeout, quota or credential failure, server error or invalid extraction. Each provider gets at most one attempt with a ten-second timeout. Missing keys are skipped. A warm server instance skips a provider for 60 seconds after a throttle or recognized credential error. This cooldown is local to that instance. Manual entry always works.
+
+Before each attempt the database atomically reserves whole microdollars against one $5 UTC-day limit. A failed budget or database check stops the request immediately. The reservation rounds up the following estimate using standard text prices in USD per million tokens.
 
 ```text
-0.15 × (serialized UTF-8 request bytes + 1,024) + 0.60 × 1,500
+input rate × (serialized UTF-8 request bytes + 1,024) + output rate × 1,500
 ```
 
-The byte count includes both prompts. The extra allowance covers message framing. Output is capped at 1,500 tokens. The database conditionally increments the counter before sending, so concurrent calls cannot spend the same remaining allowance. Attempts are never refunded, including timeouts. There are no automatic AI retries. The call times out after 20 seconds. An unknown model, unavailable guard or exhausted budget leaves the manual path usable.
+The extra input allowance covers message framing. The output limit is 1,500 tokens. The [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite) rates are $0.25 input and $1.50 output including thinking. The [GPT-4o mini](https://developers.openai.com/api/docs/models/gpt-4o-mini) rates are $0.15 and $0.60. Endpoints, models and rates are fixed in `src/lib/intake/guard.ts`. Even a timed-out attempt keeps its reservation.
 
 This is an application reservation limit at the documented rates. Use a dedicated key, verify provider-side restrictions separately and update rates before changing models. Other applications using the same key are outside this counter.
 

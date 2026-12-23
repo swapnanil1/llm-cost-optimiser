@@ -9,6 +9,7 @@
  */
 
 import { useState } from "react";
+import { presets } from "@/lib/intake/presets";
 import { MODELS } from "@/lib/pricing/models";
 import type { IntakeResult } from "@/lib/intake/schema";
 import { intakeToWorkloadLines } from "@/lib/intake/convert";
@@ -43,14 +44,18 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
   const [result, setResult] = useState<IntakeResult | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
 
-  async function handleSubmit() {
+  const [sample, setSample] = useState<(typeof presets)[number] | null>(null);
+
+  async function handleSubmit(preset: (typeof presets)[number] | null = null) {
+    if (phase === "loading") return;
+    setSample(preset);
     setPhase("loading");
     setErrorMessage("");
     try {
       const res = await fetch("/api/intake", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description }),
+        body: JSON.stringify({ description: preset?.description ?? description }),
       });
       const data = (await res.json()) as {
         lines?: IntakeResult["lines"];
@@ -78,6 +83,7 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
   function handleAccept() {
     if (!result) return;
     onAccept(intakeToWorkloadLines(result));
+    setSample(null);
     setPhase("idle");
   }
 
@@ -85,9 +91,10 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
     return (
       <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
         <h2 className="text-lg font-semibold text-zinc-900">
-          Review the extracted workload
+          {sample ? "Review the " + sample.label.toLowerCase() + " sample" : "Review the extracted workload"}
         </h2>
         <p className="mt-1 text-sm text-zinc-600">
+          {sample && <span className="mb-2 block">{sample.description}</span>}
           Check these values before calculating. Fields marked{" "}
           <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
             inferred
@@ -138,10 +145,11 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
             onClick={() => {
               setPhase("idle");
               setResult(null);
+              setSample(null);
             }}
             className="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
           >
-            Edit description
+            {sample ? "Back to descriptions" : "Edit description"}
           </button>
         </div>
       </div>
@@ -157,9 +165,32 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
         Tell us what you run in plain English — we&apos;ll extract the numbers
         for you. You can always use the manual form below instead.
       </p>
+      <fieldset disabled={phase === "loading"} className="mt-4 min-w-0">
+        <legend className="text-sm font-medium text-zinc-800">Try a sample with AI</legend>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {presets.map((preset) => (
+            <button
+              key={preset.line.id}
+              type="button"
+              onClick={() => handleSubmit(preset)}
+              className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-60"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-zinc-600">
+          Select a sample to run AI extraction. Only the sample is sent.
+        </p>
+      </fieldset>
       <textarea
+        disabled={phase === "loading"}
         value={description}
-        onChange={(e) => setDescription(e.target.value)}
+        onChange={(e) => {
+          setDescription(e.target.value);
+          setPhase("idle");
+          setSample(null);
+        }}
         rows={4}
         maxLength={4000}
         placeholder="e.g. We run a support chatbot on Claude Fable 5.2, about 500k requests a month, ~2k input tokens each (mostly the same system prompt) and ~400 output tokens. We also do overnight batch classification with GPT-6.2 Sol, ~2M requests a month."
@@ -169,7 +200,7 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
       <div className="mt-3 flex items-center gap-3">
         <button
           type="button"
-          onClick={handleSubmit}
+          onClick={() => handleSubmit()}
           disabled={phase === "loading" || description.trim().length === 0}
           className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -179,12 +210,30 @@ export function IntakePanel({ onAccept }: IntakePanelProps) {
           {description.length}/4000
         </span>
       </div>
+      {phase === "loading" && sample && (
+        <p role="status" className="mt-3 text-sm text-indigo-800">
+          Extracting the {sample.label.toLowerCase()} sample…
+        </p>
+      )}
       {phase === "error" && (
         <p
           role="alert"
           className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800"
         >
           {errorMessage}
+          {sample && (
+            <button
+              type="button"
+              className="mt-2 block text-left font-semibold underline"
+              onClick={() => {
+                onAccept([{ ...sample.line }]);
+                setSample(null);
+                setPhase("idle");
+              }}
+            >
+              Replace form with the {sample.label.toLowerCase()} sample without AI
+            </button>
+          )}
         </p>
       )}
     </div>

@@ -29,9 +29,11 @@ Caching: 5m cache write 1.25x, 1h write 2x, read 0.1x (0.05x for Opus/Sonnet 5.5
 | Sol | 0.10 | 4 | 15 | 0.20 |
 | Luna | 0.01 | 0.20 | 0.75 | 0.02 |
 
-The intake endpoint uses [GPT-4o mini](https://developers.openai.com/api/docs/models/gpt-4o-mini) at $0.15 input and $0.60 output per million standard text tokens. Checked 2026-12-22.
+The intake fallback uses [GPT-4o mini](https://developers.openai.com/api/docs/models/gpt-4o-mini) at $0.15 input and $0.60 output per million standard text tokens. Checked 2026-12-23.
 
 ## Google Gemini
+
+The primary intake model is [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite). Standard text costs $0.25 per million input tokens and $1.50 per million output tokens including thinking. Checked 2026-12-23.
 
 - Gemini Carbon: input $4 / output $20 per 1M tokens — https://aistudio.google.com/docs/pricing — checked 2026-12-22
 - Gemini 3.1 Pro: input $2 / output $12 per 1M tokens (prompts ≤200K; $4/$18 above 200K) — https://aistudio.google.com/docs/pricing — checked 2026-12-22

@@ -1,10 +1,24 @@
-// Standard text rates in microdollars/token, rounded up in aggregate.
-// https://developers.openai.com/api/docs/models/gpt-4o-mini
+// Standard text prices in cents per million tokens. Keep hosts, models
+// and prices together so environment variables cannot redirect credentials.
+export const providers = {
+  gemini: {
+    url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    model: "gemini-3.1-flash-lite",
+    input: 25, output: 150,
+  },
+  openai: {
+    url: "https://api.openai.com/v1/chat/completions",
+    model: "gpt-4o-mini",
+    input: 15, output: 60,
+  },
+} as const;
+export type Provider = keyof typeof providers;
 export const MAX_TOKENS = 1500;
-export function intakeReservation(base: string, model: string, body: string) {
-  if (base !== "https://api.openai.com/v1" || model !== "gpt-4o-mini") return null;
-  // Byte-level tokenizer: at most one token per UTF-8 byte. Include the
-  // serialized envelope plus 1,024 tokens of additional message overhead.
+
+export function intakeReservation(provider: Provider, body: string) {
+  const { input, output } = providers[provider];
+  // Estimate conservatively using serialized bytes plus framing allowance.
+  // Round up to whole microdollars for the shared daily counter.
   const inputBound = new TextEncoder().encode(body).length + 1024;
-  return Math.ceil((inputBound * 15 + MAX_TOKENS * 60) / 100);
+  return Math.ceil((inputBound * input + MAX_TOKENS * output) / 100);
 }
