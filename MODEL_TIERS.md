@@ -1,8 +1,10 @@
-# Model quality tiers
+# How I decide which models to show
 
-The calculator uses a single catalog tier for each model. A task can raise the minimum tier. The user can raise it further. The model picker compares list costs only after applying that minimum. The tiers are estimates based on provider positioning and intended use. No model has been evaluated on a visitor's own requests.
+If I ask for the cheapest model for a coding task, there's a fairly big difference between completing a line of code and letting an agent make changes across a repo. I ran into that distinction working on this project. I wanted the calculator to take it into account even if somebody picked the cheapest setting.
 
-## How tasks change eligibility
+I give each model a tier in the [catalog](src/lib/pricing/models.ts). Then I take the stricter of the quality level you chose and the minimum for the task. The calculator compares the monthly cost of the models that qualify at your actual mix of input and output tokens.
+
+## What qualifies for each task
 
 | Task | Cheapest that works | Good enough | Must stay frontier | What to check before switching |
 |---|---|---|---|---|
@@ -13,13 +15,13 @@ The calculator uses a single catalog tier for each model. A task can raise the m
 | RAG or Q&A | Budget | Mid | Frontier | Support for each answer in retrieved text |
 | Agentic or multi-step | Frontier | Frontier | Frontier | Successful completion and correct tool calls |
 
-The first five tasks share the same minimum because task labels alone do not measure difficulty. The table gives the lowest eligible tier. Higher tiers also qualify. A mid-tier model can win on cost if its input and output mix is cheaper.
+For the first five rows, I'd rather let you decide how demanding your workload is. A short classification request might be tagging a support ticket or deciding which cases need urgent human review. The label alone doesn't tell me the cost of getting it wrong.
 
-For multi-step work, an incorrect tool call can change every subsequent step. I chose a frontier floor as a precaution. [Terminal-Bench](https://www.tbench.ai/leaderboard/terminal-bench/2.0) illustrates why complete task outcomes matter. It measures agent configurations, so a score cannot establish a universal cutoff for a standalone model.
+For a multi-step agent I keep the minimum at frontier. Get the first tool call wrong and every step after that can be working with the wrong information. [Terminal-Bench](https://www.tbench.ai/leaderboard/terminal-bench/2.0) is a useful example of measuring whether an agent finishes a task. The scores depend on the whole setup. Using frontier as the cutoff is my judgement.
 
-## Model placements
+## Where I put each model
 
-Sources reviewed on 2026-12-22. Each row applies to the tasks above where that tier is eligible.
+I reviewed these sources on 2026-12-22. I've used the providers' descriptions to make a shortlist. I haven't run these models against your own requests.
 
 | Provider | Placement and rationale |
 |---|---|
@@ -30,8 +32,12 @@ Sources reviewed on 2026-12-22. Each row applies to the tasks above where that t
 | DeepSeek | [DeepSeek's API catalog](https://api-docs.deepseek.com/quick_start/pricing/) lists Pro and Flash. V4 Pro is the mid option and V4.1 Flash the budget option. The distinction is a working assumption based on their product roles. The calculation uses off-peak rates. |
 | Hosted open weights | [Groq](https://console.groq.com/docs/models) hosts GPT OSS 120B and 20B, and [lists Llama 3.3 70B](https://home.cloud.groq.io/pricing). [Together](https://www.together.ai/pricing) hosts DeepSeek V4.1 Flash 1214 and Qwen3.5 9B. They form a separate routing pool. Hosting and model size alone do not establish equivalent quality. |
 
-## Routing and upgrades
+## Where the 70% comes from
 
-The routing scenario assumes 70% of requests are short, repetitive tasks and keeps 30% on the selected model for harder work. This illustrative split makes the impact of routing visible for a mixed workload. It is unmeasured and may overstate savings. Validate it with a labeled sample and include the cost of classification before acting. All frontier-only lines skip routing.
+I picked 70% to show what might happen if most of a team's requests were short and repetitive. Imagine 70 routine tickets and 30 that need more judgement. The routing step prices the first 70 on the cheapest open-weight option and keeps the other 30 on the selected model. It skips frontier-only workloads and only counts a saving if the combined bill falls.
 
-When the current model falls below the minimum, the engine selects the least expensive eligible model. A quality upgrade may cost more or less. The report counts the difference once and labels net increases as extra cost.
+I don't know what percentage of your traffic is actually easy. I'd label a sample, compare both models on those requests and include the cost of deciding where each request goes before using this figure in a budget.
+
+## How an upgrade can save money
+
+Sometimes the current model falls below the required tier. I still compare the cheapest qualifying option with today's bill. A long prompt surcharge can make a lower-tier model more expensive. That's why the report shows the direction of the price change separately from the word "upgrade".

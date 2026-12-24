@@ -1,11 +1,8 @@
-# PROMPTS.md — The prompts used in this project
+# How I get from a description to form fields
 
-This project uses an LLM in exactly **one** place: the AI intake step on the
-`/analyze` page. Everything else (pricing, savings math, lever ordering) is a
-deterministic TypeScript engine with unit tests. This page documents the full
-prompt, the output schema, and what didn't work during iteration.
+I wanted to be able to type something like "we run a support bot and tag tickets overnight" without having to know every token count upfront. The tricky part was showing which numbers came from me and which ones the model filled in.
 
-The exact prompts come from `getIntakePromptDocs()` in `src/lib/intake/prompt.ts`.
+This is the only place I call an LLM. The two messages below come from `getIntakePromptDocs()` in [prompt.ts](src/lib/intake/prompt.ts). Both providers get the same instructions.
 
 ## 1. System prompt
 
@@ -28,55 +25,26 @@ The trimmed description goes into its own message. For example
 We run a support chatbot on gpt-6.2-sol, about 200k requests a month, each with a 3k-token system prompt and roughly 1k tokens of user context in, 400 tokens out. Quality has to stay high. We also have an overnight job that classifies tickets and could wait a day.
 ```
 
-## 3. Output schema and validation
+## What comes back
 
-Both providers use JSON object mode with a 1,500-token output limit. Gemini
-uses minimal reasoning and OpenAI uses temperature zero. The system prompt
-shrank from 2,958 to 1,521 UTF-8 bytes with the same catalog. Actual token
-counts depend on the provider.
+In the example above, 3,000 of the roughly 4,000 input tokens are the system prompt. That's enough to estimate a repeated share of 0.75. The part about the overnight job tells me it can wait, but there's no ticket count. I'd want to double-check whatever the model puts there.
 
-Each line has eight values and a required `inferred` array listing guessed
-fields. The compact representation avoids repeating a wrapper eight times.
-`parseExtraction` rejects missing or unknown provenance and restores the
-`{ value, inferred }` structure for review. `validateIntakeResponse` then
-checks 1–10 lines, catalog ids, allowed task types and quality levels, integer
-counts and fractional shares. Up to five string notes reach the UI.
+I ask for one JSON object with a `lines` array and optional `notes`. Each of the 1–10 lines has eight values and an `inferred` list, which can be empty.
 
-Malformed output can trigger one fallback attempt. When both attempts fail,
-the visitor can use the manual form. The route returns a generic error to
-keep raw model output and provider diagnostics private.
+| Fields | What I check |
+|---|---|
+| `modelId`, `taskType`, `qualityRequirement` | Each must appear in its list in the system prompt. |
+| `requestsPerMonth`, `avgInputTokens`, `avgOutputTokens` | Whole numbers from zero up to the form limits. |
+| `repeatedPrefixShare`, `batchableShare` | Fractions between 0 and 1 inclusive. |
+| `inferred` | Only names of the eight fields above. |
 
-## 4. Design decisions
+In [schema.ts](src/lib/intake/schema.ts), `parseExtraction` turns each field back into `{ value, inferred }`. Then `validateIntakeResponse` checks the values. The form uses those flags to highlight estimates and displays up to five text notes.
 
-- **The model never computes costs.** Pricing data is deliberately *not* in
-  the prompt. Savings come only from the deterministic engine, so numbers are
-  reproducible and testable. The LLM's job is language → structured fields.
-- **`{ value, inferred }` per field.** The review UI shows amber "inferred"
-  badges so users can see exactly what the model guessed. This is the
-  "review before it counts" pattern: extracted values are shown and editable
-  before they feed the cost calculation.
-- **Model list injected from the catalog.** If a model is added or removed in
-  `models.ts`, the prompt and the validator update automatically.
-- **Graceful degradation.** If the API key is missing, the provider is down,
-  or the output fails validation, the user sees a clear message and the manual
-  form still works. "The tool must still work with the AI turned off."
+I use JSON object mode and cap the output at 1,500 tokens. Gemini uses minimal reasoning and OpenAI has temperature set to zero. If the response fails validation I can try the other provider once, subject to the budget. If that fails too, the manual form is still there. I keep provider errors and raw responses out of the page.
 
-## 5. What didn't work
+## What I changed along the way
 
-- **Asking for markdown-fenced JSON.** Early drafts of the prompt said "return
-  JSON in a code block"; the model sometimes wrapped output in ``` fences or
-  added a sentence before the block, which broke `JSON.parse`. Fixed by
-  demanding raw JSON only and using the provider's `json_object` response
-  format.
-- **Letting the model pick free-text model names.** The first version asked
-  for the model's display name ("Claude Sonnet 5.5"), which produced near-miss
-  strings ("Sonnet 5.5", "claude-sonnet") that didn't match the catalog.
-  Switching to an injected allow-list of ids made validation strict and the
-  mapping exact.
-- **A single `inferred` flag for the whole line.** Initially the model marked
-  the entire line inferred or not, which hid the fact that e.g. the request
-  count was stated but the prefix share was guessed. Per-field flags fixed
-  this.
-- **Prompting for savings estimates.** An earlier experiment asked the model
-  to also suggest which model is cheaper. It hallucinated prices that
-  contradicted the catalog. Removed entirely — the engine owns all math.
+- I originally asked for JSON in a code block. Sometimes I'd get the Markdown fences or a sentence before the JSON, which broke `JSON.parse`. I switched to raw JSON.
+- Asking for a model by name got me variations like "Sonnet 5.5" and "claude-sonnet" for Claude Sonnet 5.5. Now the prompt and the validator both get the exact IDs from the same price list.
+- I tried one inferred flag for a whole line. That didn't help when the person knew their volume but had no idea what fraction of the prompt repeated. I tried wrapping every value separately, then settled on listing the guessed fields once per line. With the same catalog the system prompt went from 2,958 to 1,521 UTF-8 bytes. Token counts vary by provider.
+- I also tried getting the model to suggest the cheaper option. It came up with prices that disagreed with the catalog. I took pricing out of the prompt and left that decision to the calculator.

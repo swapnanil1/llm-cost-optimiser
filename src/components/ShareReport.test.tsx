@@ -11,6 +11,7 @@ const url = "https://example.org/report/test";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 it("shares only on request, retries with the same ID and clears stale links", async () => {
@@ -42,7 +43,7 @@ it("renders saved numbers without signup or sharing controls", () => {
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
-it.each([49, 50, 1000, 1001])("offers email and the appropriate signup for $%i", amount => {
+it.each([49, 50, 1000, 1001])("offers email and the appropriate signup for USD %i", amount => {
   const snapshot = buildReportSnapshot([line]);
   snapshot.totals.monthlySavings = amount;
   render(<ReportView snapshot={snapshot} editableLines={[line]} />);
@@ -68,4 +69,26 @@ it("keeps the saved link on email failure and retries without saving twice", asy
   expect(send.mock.calls.map(c => c[0])).toEqual(["/api/reports","/api/leads","/api/leads"]);
   expect(JSON.parse(send.mock.calls[1][1].body)).toMatchObject({ reportId: "test", company: "Example" });
   expect(send.mock.calls[0][1].body).not.toContain("test@example.org");
+});
+
+it.each(["test", "off"])("allows private email composition in %s mode without submitting a lead", async mode => {
+  vi.stubEnv("REPORT_EMAIL_MODE", mode);
+  const save = vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({ reportUrl: url, reportId: "test" }),
+  });
+  vi.stubGlobal("fetch", save);
+  render(<ResultsView lines={[line]} />);
+  expect(screen.getByText(/Automatic email delivery/)).toBeTruthy();
+  expect(screen.queryByText("Open in email app")).toBeNull();
+  const address = screen.queryByLabelText("Report email address");
+  if (mode === "test") {
+    expect(address?.closest("details")?.open).toBe(false);
+  } else {
+    expect(address).toBeNull();
+  }
+  fireEvent.click(screen.getByText("Create public link"));
+  const draft = await screen.findByText("Open in email app");
+  expect(draft.getAttribute("href")).toBe(`mailto:?subject=LLM%20cost%20report&body=${encodeURIComponent(url)}`);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0][0]).toBe("/api/reports");
 });

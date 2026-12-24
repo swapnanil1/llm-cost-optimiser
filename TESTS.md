@@ -1,286 +1,299 @@
-# TESTS.md
+# How I checked the calculator
 
-**Run them:** `npm test` (Vitest). The CI workflow runs the exact same command on every push.
+Run `npm test` from the project root. There are **173 tests across 14 files**. You can run them without API keys. I use simulated database and provider responses in the suite and keep the [live checks](#what-i-checked-outside-vitest) separate.
 
-**Why these tests exist:** the cost engine *is* the product's promise — "we will show you
-what you could be paying, and we won't lie to you about the savings." The tests are the
-evidence that the promise is kept. The assignment requires at least 8 tests (≥5 engine
-tests including a proof of no double-counting, ≥2 tests for LLM-output validation).
-This repo has **171**, across fourteen files.
+To run just the calculation tests I use
 
-| File | Tests | Covers |
-|---|---|---|
-| `src/components/IntakePanel.test.tsx` | 5 | Each of three sample buttons sends only the sample, preserves the draft and offers valid fallback data. Review requires confirmation. Custom extraction blocks duplicate submissions. |
-| `src/lib/email.test.ts` | 4 | Missing configuration, accepted and expired requests, timeout retry, provider and database failures |
-| `src/app/api/intake/route.test.ts` | 26 | Body limits, UTF-8, proxy trust, fixed endpoints, Gemini priority, cooldown, key errors, failover, per-attempt budget, IP denial, provenance and invalid output |
-| `src/lib/cost-engine/engine.test.ts` | 27 | baseline math, all optimization levers (incl. the honest quality upgrade and its sign-aware wording), no-double-counting proof, determinism, top-3 comparison table, quality-floor enforcement (review issues 1 & 2), input rejection |
-| `src/lib/report.test.ts` | 35 | the task-type tier floor, the shared form→engine conversion, versioned snapshot freezing, the server-side report request gate, the preview-validation gate for persisted workloads, and review-fix regressions (upgrades in snapshots, routing floors, unique keys, shared limits) |
-| `src/lib/intake/schema.test.ts` | 11 | rejecting malformed / hallucinated LLM output before it reaches the engine |
-| `src/lib/leads.test.ts` | 8 | email validation (incl. the `report-request` kind and optional company/role/spend-band fields), per-IP rate limiting |
-| `src/lib/workload.test.ts` | 7 | repair semantics for malformed persisted workloads: what is dropped, what is repaired, what is preserved (review follow-up 4) |
-| `src/components/WorkloadForm.test.tsx` | 3 | jsdom component tests for the exact reviewer crash scenarios: null entries and unknown-model lines in persisted storage |
-| `src/lib/db/server.test.ts` | 13 | the server-only Supabase adapter against a fake client: exact query shapes, retry-safe request-id lookups, unique-violation fallbacks, idempotent lead/report linking, and the "unconfigured = StorageUnavailableError, never a client" rule |
-| `src/app/api/reports/route.test.ts` | 9 | POST /api/reports: server-side recomputation (forged totals/emails dropped), APP_URL-built links, fail-fast on missing APP_URL, 503-never-success on write failure, retry→same URL |
-| `src/app/report/[id]/page.test.ts` | 3 | Absolute social preview links and extra-cost wording, missing reports, and database outages. |
-| `src/components/ShareReport.test.tsx` | 7 | Explicit creation, retry, copy and reset on workload changes. Read-only reports use saved figures and hide forms. |
-| `src/app/api/leads/route.test.ts` | 13 | POST /api/leads: durable writes, duplicate answers identically (no email-existence leak), 503-never-success, 400 on junk, per-IP 429 |
+```sh
+npm test -- src/lib/cost-engine/engine.test.ts
+```
 
----
+You can substitute any of the paths below. GitHub Actions also runs the full suite on pushes and pull requests to `main`.
 
-## Cost engine — `engine.test.ts` (27 tests)
+## How I check that savings aren't counted twice
 
-| # | Test | What it proves |
-|---|---|---|
-| 1 | computes the baseline cost from published per-token prices | Baseline math matches the cited price list exactly ($8/$40 per 1M tokens → $160k/month for the reference workload). No hidden multipliers. |
-| 2 | applies the long-context surcharge when prompts exceed the threshold | Provider quirks are modeled, not averaged away: GPT-6.3 Astra prompts >272K tokens are priced at the 2× long-context rate, as the provider docs state. |
-| 3 | recommends a cheaper model when a lower tier meets the requirement | The downgrade lever fires when quality requirements allow it (frontier model → mid-tier recommendation). |
-| 4 | keeps the current model when it already meets the requirement at the cheapest price | The engine doesn't recommend change for change's sake — if you're already on the cheapest model that meets your quality bar, it says so. |
-| 5 | never recommends a model below the required tier | Quality is a hard floor. A "cheapest that works" user still can't be routed under their stated requirement. |
-| 6 | **PROVES levers are not double-counted** | **The core requirement.** For four different workload shapes, the ordered lever contributions must sum *exactly* to `baseline − optimized` (to 9 decimal places), and totals must reconcile. If any lever claimed savings on cost another lever already removed (e.g. caching savings priced on a model the downgrade replaced), this identity breaks. |
-| 7 | applies caching on the RECOMMENDED model, not the replaced one | Caching savings are priced at the recommended model's cached rate — the detail string must name the recommended model and never the replaced one. |
-| 8 | applies the batch discount only to the batchable share | Batch savings = 50% of traffic × 50% discount, computed on the cost *after* prior levers — order matters and is asserted. |
-| 9 | routes EASY_SHARE of traffic to the cheapest open-weight model | The routing lever's split is visible in its detail string and priced at open-weight rates. |
-| 10 | applies Meterline's flat 20% discount last, on the optimized cost | The committed-capacity discount applies to the fully-optimized cost (20% of everything before it) and is provably the **last** lever applied — so it never discounts savings that belong to other levers. |
-| 11 | is deterministic: same input → identical output | Two runs on the same workload return equal objects. The engine contains no randomness — a reviewer can reproduce every number. |
-| 12 | rejects invalid inputs | Out-of-range shares, negative request counts, and unknown model ids throw immediately instead of producing plausible-looking garbage. |
-| 13 | handles multiple lines and aggregates totals | Per-line results sum correctly into portfolio totals; annual savings = 12 × monthly. |
-| 14 | getModel throws for unknown ids (fail fast) | The pricing catalog is the single source of truth; asking it for a model it doesn't contain is an error, never a silent zero. |
-| 15 | top-3 comparison: three options, cheapest first, deterministic | The results page's per-line table comes from `compareTopOptions`, which returns exactly three options in ascending cost, identical on repeated runs (no randomness, stable tie-breaks), and every option carries a non-empty trade-off sentence. |
-| 16 | top-3 comparison never offers a model below the quality floor | With `requiredTier: "frontier"`, all three options are frontier models. The table can't tempt a user under their stated quality bar any more than the recommendation can. |
-| 17 | option #1 is always the report's recommended model | The cheapest qualifying option and the downgrade lever's recommendation are the same model — the table and the headline recommendation can never contradict each other. Verified both when a downgrade fires and when the current model is already the cheapest. |
-| 18 | top-3 prices on the same basis as the report | The top option's savings equal the `downgrade` lever's contribution exactly (to 9 decimals), and its monthly cost equals `baseline − that`. The table is list-price-only by design so it agrees with the lever chart instead of quietly folding in discounts the chart attributes elsewhere. |
-| 19 | top-3 comparison rejects invalid inputs | Bad shares and unknown model ids throw the same errors as the rest of the engine — the table can't be fed garbage the recommendation would refuse. |
-| 20 | upgrades a model that sits below its floor, and prices the upgrade honestly | Review issue 1: a budget model on a frontier-floor line (agentic) gets an `upgrade` lever as the *first* contribution, and its saving is negative — the engine never presents a noncompliant model as compliant, and never hides the cost of the fix. |
-| 21 | leaves the plain downgrade path untouched when the current model is at or above the floor | The new lever is additive: ordinary downgrades fire exactly as before, and no `upgrade` row appears when the floor is already met. |
-| 22 | does not route easy traffic when the floor is frontier (review issue 2) | A frontier-floor line (agentic or must-stay-frontier) has no routing lever — the report can't claim frontier quality and route 70% of traffic to a small model in the same breath. |
-| 23 | still routes easy traffic when the floor tolerates a smaller model | Routing isn't removed wholesale: mid/budget-floor lines keep the lever, so savings are only skipped where the floor genuinely forbids them. |
-| 24 | keeps top option #1 === recommendation for under-provisioned lines, priced honestly | `compareTopOptions()[0].model.id === recommendedModel.id` even when the recommendation is a cost-increasing upgrade, and its `monthlySavingsVsCurrent` is negative — the table and the headline can never contradict each other. |
-| 25 | describes a cheaper upgrade as money saved, never as a signed "costs $-X/mo more" | Review follow-up 1: the upgrade lever's cost delta can fall either way (surcharges can make the cheapest compliant model *cheaper*), and the detail text now states the direction in words with an always-positive magnitude — "costs $160/mo less", "costs $X/mo more", or "costs the same". The signed `monthlySavings` stays in the engine; only the wording is sign-aware. No detail string ever contains a signed `$-…` number. |
+If I move a workload to a cheaper model, I can't also claim what I'd have saved by caching the same traffic on the old one. I start with the original bill, make one change at a time and record the difference after each step.
 
-### The no-double-counting proof (test 6) in one paragraph
+In test 6 of the cost engine I add those differences back up. I check the following for each of four workloads, then check that the totals across all four agree to nine decimal places.
 
-Every savings claim in the report is attributed to an ordered lever: upgrade
-(or downgrade — never both on one line) → caching → batch → routing → Meterline
-committed-capacity discount. Each lever computes its
-savings on the cost *remaining after the previous levers*, and the final Meterline
-discount applies last to the fully-optimized cost. Test 6 asserts the accounting
-identity `Σ lever contributions = baseline − optimized` across four workload shapes at
-9-decimal precision. Double-counting is not "unlikely" — it is arithmetically impossible
-without breaking a passing test.
+```text
+sum of the individual savings = original cost - final cost
+```
 
----
+One example has no cacheable input or batch traffic. Another can batch everything. A third has to stay on a frontier model. The fourth mixes several changes. A cost increase counts as a negative saving.
 
-## Report module — `report.test.ts` (35 tests)
+The totals alone could still agree if I'd used the wrong price in both places. That's why the next test checks which model's cache rate I actually used.
 
-`src/lib/report.ts` is the shared spine between the results-page preview and the
-Phase-2 stored report: one conversion (`toEngineLines`), one snapshot builder
-(`buildReportSnapshot`), one validation gate (`validateReportRequest`) for
-bodies the server will one day receive over HTTP, and a second gate
-(`validateWorkloadForPreview`) that validates *persisted* workloads before the
-local preview computes — same shared rules, so preview and server can never
-drift. The module is pure — no `next/*` imports, no side effects — so these
-tests run identically on server and in CI.
+## Automated tests by file
 
-| # | Test | What it proves |
-|---|---|---|
-| 1 | agentic lines stay at frontier even for "cheapest that works" | The task-type floor of MODEL_TIERS.md decision #1 is enforced in code (`effectiveTierFor`), not just documented. |
-| 2 | the floor is stricter than "good enough" for agentic lines | Even a mid-quality request can't drop an agentic line below frontier. |
-| 3 | the floor is a no-op when frontier is already required | `must-stay-frontier` passes through unchanged. |
-| 4 | other task types are not floored | Chat, classification, summarisation, code-gen and RAG lines may go to budget tier when the user asks for it. |
-| 5 | the quality requirement wins when it is stricter | The floor raises, never lowers: `must-stay-frontier` chat stays frontier; `good-enough` RAG stays mid. |
-| 6 | `toEngineLines` maps fields exactly and drops client ids | The one conversion is deterministic; form-only fields (ids, shares-as-percentages) can't leak into engine input. Rounding of `repeatedPrefixTokens` is asserted. |
-| 7 | `toEngineLines` applies the effective tier | An agentic "cheapest that works" line arrives at the engine with `requiredTier: "frontier"`. |
-| 8 | snapshot totals equal engine totals | The preview's headline numbers are the engine's numbers — same code path, no drift. |
-| 9 | the snapshot stamps schema/version/date | `schemaVersion`, `computedAt` (injected clock) and `pricingVersion` are frozen, so a stored report renders identically after the price catalog changes. |
-| 10 | an agentic "cheapest that works" line lands on a frontier model end to end | The floor survives the whole pipeline, and every option in its top-3 table respects it too. |
-| 11 | lever order is preserved and contributions sum to line savings | The lever chart renders in engine order, and the no-double-counting identity holds inside every snapshot line. |
-| 12 | top-3 comparison is embedded, recommended first, with trade-offs | The table the results page shows is part of the frozen snapshot, not recomputed at view time. |
-| 13 | the snapshot survives a JSON round trip | Stored reports are plain JSON — renderable without recomputation. |
-| 14 | valid requests pass and get internal line ids | Client-supplied ids are replaced with generated `line-N` ids. |
-| 15 | malformed bodies are rejected | Non-objects, missing/non-array `lines`, and empty arrays fail cleanly. |
-| 16 | oversized bodies are rejected | More than `MAX_REPORT_LINES` lines is refused — same cap the intake schema enforces. |
-| 17 | unknown models/task types/quality requirements are rejected | Hallucinated or forged enum values never reach the engine. |
-| 18 | non-integer, negative and over-bound counts are rejected | Including NaN/Infinity; bounds match the intake schema's `NUMBER_BOUNDS`. |
-| 19 | shares outside 0..1 are rejected | Physically impossible inputs fail at the gate. |
-| 20 | boundary values are accepted | Zero counts, 0/1 shares and the maximum counts pass — the gate rejects nonsense, not edge cases. |
-| 21 | errors are collected across lines | One response lists every bad line, matching the intake schema's UX contract. |
-| 22 | forged totals, labels and emails never reach a snapshot | A body carrying `email`, `totalMonthlySavings: 999999`, `label` and `notes` is accepted only for its `lines`; the forged fields appear nowhere in the resulting snapshot, and totals come from the engine. |
-| 23 | preview and server paths produce identical snapshots | `buildReportSnapshot(formLines)` deep-equals `buildReportSnapshot(validated.lines)` — the Phase-2 stored report cannot disagree with the preview the user just saw. |
-| 24 | snapshots an under-provisioned agentic line as an honest upgrade | The stored snapshot shows the `upgrade` lever and a negative line saving — a stored report can't disagree with the honesty rule the preview follows (review issue 1). |
-| 25 | drops routing from frontier-floor lines in the snapshot | The snapshot's lever chart for an agentic line contains no routing contribution (review issue 2). |
-| 26 | generates unique, deterministic, id-free keys even for identical lines | Review issue 4: `buildLineKeys` gives two byte-identical lines distinct keys (occurrence-disambiguated), is stable across runs, and contains no client-supplied ids (no `form-line`; distinct lines carry no `#` suffix). |
-| 27 | shares the line cap across the form, intake and report validation | Review issue 3: `MAX_INTAKE_LINES === MAX_WORKLOAD_LINES === MAX_REPORT_LINES === 10` — one constant in `src/lib/workload.ts`, three consumers; 10 lines are accepted and 11 refused by both validators. |
-| 28 | enforces the same numeric bounds at intake and report validation | `REQUESTS_PER_MONTH_MAX` / `TOKENS_MAX` also come from the shared module; intake and report refuse the same over-bound values, so the caps can't drift apart again. |
-| 29 | accepts a valid persisted workload and regenerates internal ids | Review follow-up 3: `validateWorkloadForPreview` passes clean persisted lines through the same rules as the server gate, ignores client-supplied ids, and regenerates `line-N` ids exactly like `validateReportRequest`. |
-| 30 | accepts exactly the maximum number of lines | The cap boundary is inclusive on both gates: 10 lines pass, matching the form/intake/report contract. |
-| 31 | flags oversized workloads without deleting any line data | Review follow-up 3: an 11-line persisted workload (e.g. written by an older app version) is reported as `oversized` with its true line count — never truncated. Silently dropping saved user lines would be data loss. |
-| 32 | rejects unknown model ids instead of letting `buildReportSnapshot` throw | Tampered or legacy persisted data is caught by the shared rules *before* any cost math — otherwise the snapshot builder would throw mid-render on an unknown model id. The error echoes the offending id so the UI can point at it. |
-| 33 | rejects non-finite or out-of-range numbers in persisted lines | NaN, over-bound token counts, and shares outside 0..1 in persisted data are refused at the preview gate, exactly as over HTTP. |
-| 34 | rejects empty, non-array, and malformed payloads | Corrupt localStorage values (strings, null, junk objects) fail cleanly at the gate instead of throwing inside React. |
-| 35 | carries a cheaper-but-compliant upgrade through the snapshot honestly | End-to-end review follow-up 1: a haiku-5.5 line with a long-context surcharge costs more than the cheapest compliant mid-tier model — the snapshot's first lever is `upgrade` with a *positive* saving, its detail says "less" and never contains `$-`, and the line total saving is positive. |
+### `src/lib/cost-engine/engine.test.ts` (27)
 
----
+This is the file I'd start with. It works out what a workload costs and checks each part of the recommendation, including what happens when meeting the quality requirement costs more.
 
-## LLM intake validation — `schema.test.ts` (11 tests)
+1. Computes the baseline cost from published per-token prices
+2. Applies the long-context surcharge when prompts exceed the threshold
+3. Recommends a cheaper model when a lower tier meets the requirement
+4. Keeps the current model when it already meets the requirement at the cheapest price
+5. Never recommends a model below the required tier
+6. Checks that the individual savings add up to the total on all four workloads
+7. Applies cache pricing to the model selected in the previous step
+8. Applies the batch discount only to the batchable share
+9. Routes EASY_SHARE of traffic to the cheapest open-weight model
+10. Applies Meterline's flat 20% discount last, on the optimized cost
+11. Produces the same output every time given the same input
+12. Rejects invalid inputs
+13. Handles multiple lines and aggregates totals
+14. Checks that `getModel` throws for unknown IDs
+15. Returns three options, cheapest first, deterministically
+16. Never offers a model below the required quality tier
+17. Option #1 is always the report's recommended model
+18. Prices the top option on the same basis as the report
+19. Rejects invalid inputs like the rest of the engine
+20. Upgrades a model that sits below its floor, and prices the upgrade honestly
+21. Describes the cheaper upgrade as "$160/mo less"
+22. Leaves the plain downgrade path untouched when the current model is at or above the floor
+23. Does not route easy traffic when the floor is frontier
+24. Still routes easy traffic when the floor tolerates a smaller model
+25. Keeps the top option and the recommendation consistent when an upgrade is required
+26. Switches all three GPT models to long rates above 272k input tokens
+27. Does not stack an unsupported batch discount on DeepSeek off-peak prices
 
-The intake form lets an LLM translate plain English into a workload. **The LLM's output
-is treated as untrusted input** — exactly like user form data — and every field is
-validated before the engine ever sees it.
+### `src/lib/report.test.ts` (35)
 
-| # | Test | What it proves |
-|---|---|---|
-| 1 | accepts a well-formed response | The happy path works; valid responses pass through with provenance (`inferred` flags) intact. |
-| 2 | tolerates a missing notes field | Minor LLM omissions don't crash intake — notes default to empty. Resilience where it's safe. |
-| 3 | rejects an unknown model id | A hallucinated model name (`gpt-99-ultra`) is refused, not priced at $0 or guessed. |
-| 4 | rejects an unknown task type | Values outside the allowed set (`"vibes"`) are refused with a field-level error. |
-| 5 | rejects shares outside 0..1 | `repeatedPrefixShare: 1.5` is physically impossible and is caught. |
-| 6 | rejects negative request counts | Nonsensical quantities never reach the cost math. |
-| 7 | rejects a missing inferred flag | Provenance is mandatory: every value must say whether the user stated it or the LLM guessed it, because the UI shows guesses differently. |
-| 8 | rejects more lines than the cap | Input-size limits (10 lines) are enforced at the schema layer, protecting the $5/day spend cap from oversized prompts. |
-| 9 | rejects non-object input | Strings, null, and wrong shapes fail cleanly instead of throwing mid-parse. |
-| 10 | collects multiple errors across lines | The user gets *all* the problems at once, not one-per-retry — better UX, fewer LLM re-calls (each re-call costs money against the daily cap). |
+I want a link I open tomorrow to agree with the preview I saw today. These tests check what gets saved, how the quality requirement gets applied and what happens to a damaged draft.
 
----
+1. Holds agentic lines at frontier even for 'cheapest that works'
+2. Keeps agentic lines at frontier for 'good enough' (floor stricter than mid)
+3. Is a no-op for agentic lines that already require frontier
+4. Allows budget models for other tasks when the user permits it
+5. Lets the quality requirement win when it is stricter than the floor
+6. Maps volume fields, rounds repeated prefix tokens, and drops client ids
+7. Applies the effective tier, so an agentic line can never be under-frontier
+8. Matches the engine totals for the same lines (preview = engine)
+9. Stamps schema version, calculation date and pricing version
+10. Keeps an agentic 'cheapest that works' line at frontier tier end to end
+11. Preserves lever order and the no-double-counting identity per line
+12. Embeds the top-3 comparison with the recommended model first
+13. Produces a JSON-serializable snapshot that survives a round trip
+14. Accepts a valid request and generates internal line ids
+15. Rejects non-object requests, missing/non-array lines, and empty arrays
+16. Rejects more lines than MAX_REPORT_LINES
+17. Rejects unknown model ids, task types and quality requirements
+18. Rejects non-integer, negative and over-bound counts
+19. Rejects shares outside 0..1
+20. Accepts boundary values: zero counts, 0/1 shares, maximum counts
+21. Collects errors across multiple bad lines instead of one-per-retry
+22. Ignores forged totals, labels and emails - they never reach a snapshot
+23. Preview and server paths produce byte-identical snapshots
+24. Snapshots an under-provisioned agentic line as an honest upgrade
+25. Drops routing from frontier-floor lines in the snapshot
+26. Generates unique, deterministic, id-free keys even for identical lines
+27. Shares the line cap across the form, intake and report validation
+28. Enforces the same numeric bounds at intake and report validation
+29. Accepts a valid persisted workload and regenerates internal ids
+30. Accepts exactly the maximum number of lines
+31. Flags oversized workloads without deleting any line data
+32. Rejects unknown model ids instead of letting buildReportSnapshot throw
+33. Rejects non-finite or out-of-range numbers in persisted lines
+34. Rejects empty, non-array, and malformed payloads
+35. Carries a cheaper-but-compliant upgrade through the snapshot honestly
 
-## Lead capture — `leads.test.ts` (8 tests)
+### `src/lib/workload.test.ts` (7)
 
-The results page has email CTAs (Meterline capture plan over $1,000/month of
-savings; price-drop alerts under $50/month; save-my-report requests). They POST
-to `/api/leads`, whose validation/rate-limit logic lives in a dependency-free
-module so it is testable without a Next.js runtime. Phase 2 moved durable writes
-to the Supabase adapter — dedupe now lives in the database (`unique (email, kind)`),
-covered by the adapter tests below.
+A visitor might have old data in the browser. I try to keep every field they can still use.
 
-| # | Test | What it proves |
-|---|---|---|
-| 1 | accepts valid emails and all three kinds, normalising the email | `"  Alice@Example.com "` becomes `alice@example.com` before storage; `meterline`, `price-drop` and the Phase-2 `report-request` kind are accepted. |
-| 2 | rejects missing or malformed emails | `undefined`, blank strings, `not-an-email` and `a@b` are refused — junk never enters the list. |
-| 3 | rejects unknown signup kinds | `"newsletter"` is not a thing we offer, so it's refused rather than silently stored. |
-| 4 | accepts and trims the optional company, role and spend band | Phase-2 profile fields are validated and normalised before storage. |
-| 5 | treats blank optional fields as absent | Empty strings become `null`, not empty rows in the database. |
-| 6 | rejects non-string or oversized optional fields | `{company: 42}`, `{role: {}}` and over-length values are refused — the DB never sees junk. |
-| 7 | allows up to 10 submissions per IP per 10-minute window, then blocks | Abuse protection for the endpoint, with time injected so the window is tested exactly. |
-| 8 | unblocks once the window passes and tracks IPs separately | The limiter recovers on its own and one noisy IP can't lock out the rest of the world. |
+1. Rejects non-array input so callers can treat it as unreadable
+2. Passes a clean array through untouched
+3. Drops non-object entries (null, numbers, strings, booleans, arrays) and counts them
+4. Repairs object entries with missing or non-string ids without touching their other fields
+5. Keeps entries in their original order
+6. Preserves an unknown-model line with repeatedPrefixShare > 0 - the form guards its render
+7. Handles an all-garbage array by dropping everything
 
----
+### `src/components/WorkloadForm.test.tsx` (3)
 
-## Persisted workload repair — `workload.test.ts` (7 tests)
+Here I render the form itself. Getting a sensible value out of storage only helps if the visitor can still edit it.
 
-Review follow-up 4: the form renders *before* the analyze gate can validate
-anything, so a malformed localStorage payload could crash the page. The
-sanitizer is pure and lives in `src/lib/workload.ts`; it decides what is
-recoverable, counts what is not, and never mutates or deletes user data
-silently.
+1. Renders when a persisted entry is null, keeping the valid line and reporting the repair
+2. Renders a persisted line with an unknown model and prefix share > 0 without throwing
+3. Renders clean persisted data without a repair notice
 
-| # | Test | Why |
-|---|---|---|
-| 1 | rejects non-array input so callers can treat it as unreadable | A JSON blob that isn't an array (e.g. `{"lines": …}`) is not a workload; the hook swaps in a fresh line and says so. |
-| 2 | passes a clean array through untouched | Healthy storage must round-trip with zero interference — no notice, no reordering. |
-| 3 | drops non-object entries (null, numbers, strings, booleans, arrays) and counts them | Only truly unrecoverable entries are dropped, and the count is reported to the user instead of vanishing. |
-| 4 | repairs object entries with missing or non-string ids without touching their other fields | An entry with data but no usable `id` still renders: it gets a stable placeholder id so React keys stay unique, and every other field survives. |
-| 5 | keeps entries in their original order | Repair must not shuffle the user's workload. |
-| 6 | preserves an unknown-model line with repeatedPrefixShare > 0 — the form guards its render | The reviewer's case 1: an old model id must survive sanitization; the *form* is responsible for rendering it safely. |
-| 7 | handles an all-garbage array by dropping everything | Worst case is still bounded: everything dropped, count reported, caller starts fresh. |
+### `src/lib/intake/schema.test.ts` (11)
 
-## WorkloadForm component — `WorkloadForm.test.tsx` (3 tests)
+These checks catch answers that look like JSON but wouldn't make sense in the calculator.
 
-jsdom tests (Vitest + Testing Library) for the reviewer's two crash scenarios
-against the real component and the real persistence hook:
+1. Accepts a well-formed response
+2. Tolerates a missing notes field
+3. Rejects an unknown model id
+4. Rejects an unknown task type
+5. Rejects shares outside 0..1
+6. Rejects negative request counts
+7. Rejects a missing inferred flag
+8. Rejects more lines than the cap
+9. Rejects non-object input
+10. Collects multiple errors across lines
+11. Rejects fractional counts before they can enter the integer workload editor
 
-| # | Test | Why |
-|---|---|---|
-| 1 | renders when a persisted entry is null, keeping the valid line and reporting the repair (reviewer case 2) | `[null, validLine]` used to throw `Cannot read properties of null (reading 'id')`; now the valid line renders and a `role="status"` banner reports "1 saved entry was unreadable and removed … nothing else was changed". |
-| 2 | renders a persisted line with an unknown model and prefix share > 0 without throwing (reviewer case 1) | `getModel("gpt-9-turbo")` used to throw `Unknown model id`; now the line renders with an explicit "Unknown model — not in our price list" option and a hint that the saved model isn't recognised. |
-| 3 | renders clean persisted data without a repair notice | The repair machinery must stay invisible for healthy storage. |
+### `src/app/api/intake/route.test.ts` (26)
 
-**Environment note:** Node ≥ 22 defines an experimental `localStorage` global
-that evaluates to `undefined` unless `--localstorage-file` is passed, and it
-shadows jsdom's storage inside vitest's VM. `vitest.setup.ts` installs an
-in-memory polyfill when the host global is inert; these are the first
-`.tsx`/jsdom tests in the repo.
+I wanted to know exactly how many paid attempts we make. The tests stand in for the providers and the database so I can force errors without spending money.
 
----
+1. Rejects oversized streams and long descriptions before contacting services
+2. Rejects malformed UTF-8
+3. Ignores ordinary forwarding headers and uses the platform address on Vercel
+4. Ignores legacy model and host overrides and sends keys only to the fixed endpoint
+5. Stops on a denied IP before reserving money
+6. Stops before the paid call on budget exhaustion or database failure
+7. Reserves the serialized payload plus overhead and maximum output even on timeout
+8. Rejects invalid model output and supports manual fallback
+9. Uses Gemini first, expands provenance and only reserves for Gemini on success
+10. Tries OpenAI once after upstream 401
+11. Tries OpenAI once after upstream 403
+12. Tries OpenAI once after upstream 429
+13. Tries OpenAI once after upstream 500
+14. Tries OpenAI once after upstream 503
+15. Tries OpenAI once after upstream 408
+16. Skips a throttled Gemini for one minute and then restores priority
+17. Tries the backup after unreadable JSON
+18. Tries the backup after an unknown inferred field
+19. Tries the backup after a missing list of guesses
+20. Tries the backup after a made-up model ID
+21. Tries the backup after a batch share above one
+22. Keeps the reservation after timeout and stops if fallback exceeds budget
+23. Does not send refused content to another provider
+24. Works with Gemini alone and skips all services without keys
+25. Returns a safe manual fallback after both providers fail
+26. Distinguishes a rejected Gemini key from a malformed request
 
-## Server-only Supabase adapter — `db/server.test.ts` (13 tests)
+### `src/components/IntakePanel.test.tsx` (5)
 
-Phase 2 persistence. The adapter (`src/lib/db/server.ts`) is `server-only` and
-holds the sole copy of the privileged Supabase credentials; these tests run it
-against a fake Supabase client that records every query, so the exact queries the
-adapter would run are asserted offline. See the hosted Supabase smoke test below
-for the separate live verification.
+I check what leaves the browser when you pick a sample while you already have something typed in the box.
 
-| # | Test | What it proves |
-|---|---|---|
-| 1 | `saveReport` inserts the snapshot with schema version + request id and returns the new report id | The reports row carries exactly the versioned public snapshot — nothing else. |
-| 2 | a request-id conflict returns the existing report without a second row (retry-safe) | Double-clicks and network retries resolve to one report: insert → 23505 → lookup by `request_id`. |
-| 3 | a non-conflict write failure throws `StorageUnavailableError` | Timeouts and connection failures surface as errors the route turns into 503 — never silent success. |
-| 4 | `getReportById` returns null for malformed ids without touching the database | Injection-shaped and truncated ids never reach Postgres. |
-| 5 | `getReportById` returns the stored snapshot for a known id | The only read path: lookup by public report id. |
-| 6 | `getReportById` returns null for unknown ids | Missing reports are "not found", not errors, for the Phase-3 page. |
-| 7 | `upsertLead` inserts a new lead with optional fields and returns its id | Contact data + company/role/spend band persist in one row. |
-| 8 | a duplicate (email, kind) returns the existing lead id | Signup dedupe is the DB unique constraint, not app-side memory. |
-| 9 | missing optional fields are stored as null | The DB never holds empty strings where null means "not provided". |
-| 10 | `linkLeadToReport` records the association idempotently | `report_deliveries` upsert with `onConflict + ignoreDuplicates`: one lead may link many reports, the same pair links once. |
-| 11 | a failed association write throws `StorageUnavailableError` | Broken links (e.g. FK violations) are errors, not swallowed. |
-| 12 | unconfigured Supabase throws and never creates a client | Without env vars there is no half-initialised client and no crash at import time. |
-| 13 | the client is created once and reused | One connection per process; env changes only take effect after the test reset hook. |
+1. Sends only the 'Support chatbot' sample and offers an editable fallback
+2. Sends only the 'Ticket tagging' sample and offers an editable fallback
+3. Sends only the 'Coding agent' sample and offers an editable fallback
+4. Waits for confirmation and uses the API result rather than the fallback
+5. Keeps custom extraction and blocks duplicate requests during loading
 
----
+### `src/app/api/reports/route.test.ts` (9)
 
-## API routes — `api/reports/route.test.ts` (9) + `api/leads/route.test.ts` (13)
+Somebody can edit a request before sending it. I check that the server works out the total again and gives the same link back on a retry.
 
-Route-level tests with the Supabase adapter mocked (offline). They pin the two
-contracts the assignment cares about most: **a forged body can't fabricate a
-report**, and **a failed database write never returns success**.
+1. Saves a validated workload and returns the report URL built from APP_URL
+2. Ignores forged keys: emails, company names and client totals never reach the snapshot
+3. Rejects malformed JSON with 400
+4. Rejects invalid workload lines with 400 and never writes
+5. Rejects missing or malformed request ids with 400
+6. Returns 503 - never success - when the database write fails
+7. Fails fast with 503 when APP_URL is not configured, without writing an orphan report
+8. Resolves a retry with the same request id to the same report URL
+9. Refuses an oversized request before validation or storage
 
-| # | Test | What it proves |
-|---|---|---|
-| R1 | valid workload → 200 with `reportId` + URL built from `APP_URL` | The share link comes from the trusted env, never the request origin. |
-| R2 | forged `email`/`company`/`totals` keys never reach the snapshot | `validateReportRequest` drops unknown keys; totals are recomputed server-side. |
-| R3 | malformed JSON → 400, nothing written | Bad bodies fail before any persistence. |
-| R4 | invalid line (unknown model) → 400 naming the field | The same validation gate the preview uses guards the stored report. |
-| R5 | missing/malformed `requestId` → 400 | Idempotency keys are validated before they can become DB values. |
-| R6 | DB write failure → 503 with an error, no `reportUrl` | **A failed save is never presented as success.** |
-| R7 | missing `APP_URL` → 503 without writing an orphan report | Fail fast: an unusable link helps nobody. |
-| R8 | retry with the same request id → same report URL | The once-per-request-id contract holds at the HTTP layer too. |
-| L1 | valid signup → 200 `{ok:true}`, adapter called with normalised email | Happy path through the durable store. |
-| L2 | optional company/role/spend band passed through | Phase-2 profile fields reach the DB. |
-| L3 | duplicate signup answered identically — no `duplicate` key | **The API never reveals whether an email was already on file.** |
-| L4 | DB write failure → 503, no `ok` | Same never-success rule as reports. |
-| L5 | invalid email → 400, adapter never called | Junk stops at the edge. |
-| L6 | 11th submission from one IP → 429 | Per-IP rate limiting still guards the endpoint after the storage swap. |
-| L7 | Missing, invalid or unknown report | Reject before saving a lead. |
-| L8 | Multiple reports and a repeated request | Associate each requested report with the existing lead. |
-| L9 | Lookup unavailable | Return 503 before saving contact details. |
-| L10 | Association fails then succeeds | Return 503 until the retry completes. |
+### `src/app/report/[id]/page.test.ts` (3)
 
----
+Opening a bad link and losing the database connection are two different problems. The page needs to tell them apart.
 
-## Hosted Supabase smoke test — 2026-12-21
+1. Creates absolute social cards from the stored signed estimate only
+2. Returns a missing report instead of rendering an empty dashboard
+3. Keeps storage failures separate from missing links
 
-The local production build saved a synthetic report to hosted Supabase. Retrying the request returned the same ID. Two identical report signups produced one lead and one association. After an app restart, the public page showed the saved annual figure and returned a PNG preview. The HTML omitted the test email and request ID. Direct reads with the publishable key failed on all three tables. The synthetic lead and report were removed after the check. This manual test is separate from the offline suite.
+### `src/components/ShareReport.test.tsx` (9)
 
-## Local production checks — 2026-12-22
+I check both sides of the $50 and $1,000 cutoffs. I also check that a failed email doesn't cost someone the link they just created.
 
-- Engine tests 26–27 verify long-context output rates and exclude duplicate off-peak and batch savings. Intake schema test 11 rejects fractional counts.
-- ShareReport tests 3–6 cover monthly savings of $49, $50, $1,000 and $1,001. Test 7 preserves the link and optional profile on retry. Reports R9 rejects oversized bodies. Leads L11–L13 cover recipient limits, association before send, and no report mail for other signup kinds.
-- Email tests use a fake Resend endpoint. They check a canonical URL, matching retry keys, provider acceptance, rejection, timeout and failed status recording. The intake tests mock the database and model provider. See ARCHITECTURE.md for the reservation calculation.
-- Local PostgreSQL accepted exactly five of 50 concurrent 1,000-microdollar requests with 5,000 microdollars remaining across 20 connections. Moving the counter to the previous UTC day renewed the budget. All four ten-minute limits held. An isolated PGlite run also checked denied anonymous access and expired and accepted delivery states.
-- A Chromium run at 320px used the production build with a local database adapter and simulated OpenAI and Resend responses. It checked keyboard submission, invalid output, manual fallback, editable AI suggestions, two lines, reload, signup visibility, email failure, retry, one report and a private-contact-free public page.
-- Local mobile Lighthouse on / and /analyze scored 100 for performance, accessibility and best practices in this run. Public hosting and physical devices remain untested.
+1. Shares only on request, retries with the same ID and clears stale links
+2. Renders saved numbers without signup or sharing controls
+3. Offers email and the appropriate signup for $49
+4. Offers email and the appropriate signup for $50
+5. Offers email and the appropriate signup for $1000
+6. Offers email and the appropriate signup for $1001
+7. Keeps the saved link on email failure and retries without saving twice
+8. Allows private email composition in test mode without submitting a lead
+9. Allows private email composition in off mode without submitting a lead
 
-## Hosted migration checks — 2026-12-22
+### `src/lib/leads.test.ts` (8)
 
-The production build saved and reopened a synthetic report against hosted Supabase. The server could read the usage counters and delivery columns. Public requests were denied on both tables. The budget function refused a reservation larger than $5. A synthetic delivery went from pending to failed, allowed retry, then suppressed another attempt after simulated acceptance. The temporary report and lead were removed. This check did not send an email.
+The three reasons for leaving an email are asking for a call, a price alert or a report. These tests cover the fields they share.
 
-A separate live Resend test returned a provider receipt and recorded acceptance in Supabase. The saved report opened on localhost.
+1. Accepts valid emails and all kinds, normalising the email
+2. Rejects missing or malformed emails
+3. Rejects unknown signup kinds
+4. Accepts and trims the optional company, role and spend band
+5. Treats blank optional fields as absent
+6. Rejects non-string or oversized optional fields
+7. Allows up to 10 submissions per IP per window, then blocks
+8. Unblocks once the window passes and tracks IPs separately
 
-## Public deployment checks — 2026-12-23
+### `src/app/api/leads/route.test.ts` (13)
 
-The [home page](https://llm-cost-optimiser-one.vercel.app/) and [workload editor](https://llm-cost-optimiser-one.vercel.app/analyze) both returned HTTP 200. Mobile Lighthouse measured 100 for performance, accessibility and best practices on each in this run, before the sample buttons were deployed. A synthetic report saved successfully, opened on the production domain and returned a PNG social preview. The test report was removed.
+I check when the route writes to storage, what it tells a returning visitor and whether it's allowed to send an email.
 
-## Known gaps (honest list)
+1. Stores a validated signup and returns { ok: true }
+2. Passes through optional company, role and spend band
+3. Answers a duplicate signup identically - no hint that the email exists
+4. Returns 503 - never success - when the database write fails
+5. Rejects invalid emails with 400 and never writes
+6. Rate-limits the 11th submission from one IP within the window
+7. Rejects missing, malformed and nonexistent reports before saving contact data
+8. Links a returning lead to two reports and retries the same pair
+9. Returns 503 on lookup failure without saving a lead
+10. Returns 503 on association failure and succeeds on retry
+11. Checks the recipient quota before writing or sending
+12. Links the report before delivery and never confirms a failed email
+13. Keeps call requests and alert signups separate from report delivery
 
-- Test Gemini and OpenAI failover live once keys have usable quota. The new route tests simulate both providers. A sample request returned HTTP 502 in production. The local provider reported exhausted credits.
-- Confirm inbox delivery and check that the link opens from a different device after deployment.
-- Repeat the sample flow and mobile Lighthouse checks on the final deployment.
+### `src/lib/db/server.test.ts` (13)
+
+I use a fake Supabase client to check the actual queries and what happens if two requests try to create the same row.
+
+1. Inserts the snapshot with schema version and request id, and returns the new report id
+2. Is retry-safe: a request_id conflict returns the existing report without a second row
+3. Throws StorageUnavailableError when the write fails for a non-conflict reason
+4. Returns null for malformed ids without touching the database
+5. Returns the stored snapshot for a known id
+6. Returns null when no report has that id
+7. Inserts a new lead with optional fields and returns its id
+8. Returns the existing lead id when email+kind already exists
+9. Stores null for missing optional fields
+10. Records the lead-report association idempotently
+11. Throws StorageUnavailableError when the association write fails
+12. Throws StorageUnavailableError and never creates a client when Supabase is not configured
+13. Creates the client once and reuses it across calls
+
+### `src/lib/email.test.ts` (4)
+
+A timeout is the interesting case here. Retrying should reuse the delivery key, even if the first response never made it back.
+
+1. Refuses delivery when the key is missing
+2. Skips accepted deliveries and refuses expired attempts
+3. Retries a timeout with the same key and canonical URL, then records acceptance
+4. Does not confirm a provider rejection or a failed status write
+
+## What I checked outside Vitest
+
+### December 21, 2026
+
+I used a local production build connected to hosted Supabase and saved a made-up workload. Retrying gave me the same ID. Two identical requests for a report left one lead and one link between the lead and the report. After a restart, I could still open the report, see the same annual saving and get a PNG preview.
+
+I checked the HTML for the test email and request ID. Neither appeared. Direct reads with the publishable key failed on all three tables. I removed the test data afterwards.
+
+### December 22, 2026
+
+- **What if everyone tries to spend the last bit of the budget?** I left 5,000 millionths of a dollar in the local PostgreSQL counter. I sent 50 requests for 1,000 each across 20 connections. Exactly five went through. Moving the counter to the previous UTC day renewed the allowance. I also checked the four ten-minute limits.
+- **What if someone retries an email?** I checked expired and accepted deliveries in PGlite. On hosted Supabase I took a test delivery from pending to failed, retried it and simulated acceptance. A further attempt was suppressed. I also checked that the database refused a reservation above $5 and blocked anonymous access to the new data. I removed the test records.
+- **Did a real message arrive?** In a separate test Resend accepted the request and Supabase recorded the receipt. The link opened the report on localhost. I later confirmed the message reached my own inbox.
+- **Does the editor fit on a phone?** I used Chromium at 320 pixels, a local database adapter and simulated OpenAI and Resend responses. I tried keyboard submission, bad model output, manual entry, edits, two lines, a reload, the signup cutoffs and an email retry. I checked the public page for contact details. Local mobile Lighthouse gave both pages 100 for performance, accessibility and best practices.
+
+### December 23, 2026
+
+The [home page](https://llm-cost-optimiser-one.vercel.app/) and [editor](https://llm-cost-optimiser-one.vercel.app/analyze) both returned HTTP 200. I saved a synthetic report on the deployment, opened its public URL and checked its PNG preview before removing it. Mobile Lighthouse scored 100 in all three categories on both pages before and after the presets went live.
+
+[CI passed for 1690497](https://github.com/swapnanil1/llm-cost-optimiser/actions/runs/51357153406). That revision had 171 tests. Two browser attempts at the support sample returned HTTP 502. The built-in sample still gave me $2,560 current and $48 estimated monthly spend. The form kept the 80,000 requests after a reload. A later live API call returned HTTP 200 in 4.82 seconds with the right model, volume and token counts.
+
+I recorded the [walkthrough](docs/demo.mp4) on the local production build with a successful Gemini response. A separate local request reached OpenAI and got HTTP 429.
+
+After adding the email app option, I tested the local build at 320 pixels again. The owner form started collapsed. A simulated save put the expected public link in the draft URL and the page fit without sideways scrolling. I didn't send a message from that draft. Lint, type checking, the build and all 173 tests passed locally.
+
+## What I still can't confirm
+
+I haven't pinned down why the deployed extraction sometimes failed or seen the backup provider complete a successful live request. My Resend test sender can only deliver to my account. I'd need a verified sender and a second inbox to check external delivery. The mobile checks used emulated screens, so I'd also try the flow on a physical phone.

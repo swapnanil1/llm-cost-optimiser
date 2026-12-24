@@ -1,10 +1,8 @@
-# Pricing Sources
+# Where I got the prices
 
-All prices are per 1M tokens (input / output) in USD. Every entry cites the
-official source and the date it was checked. Prices change frequently — this
-list is the single source of truth for `src/lib/pricing/models.ts`.
+When I check a result I start with the number of input and output tokens per request. I multiply each by the monthly request count, divide by a million and apply the two prices below. For the support sample, the input alone works out to 80,000 × 2,000 ÷ 1,000,000 × $8 = $1,280.
 
-Format: `- <model>: input $X / output $Y per 1M tokens — <URL> — checked YYYY-MM-DD`
+I've listed the USD rates per million tokens I used in the [catalog](src/lib/pricing/models.ts) and when I checked them. The rates for filling in the form are listed separately under OpenAI and Google. Those calls count towards the app's own budget.
 
 ## Anthropic
 
@@ -13,7 +11,7 @@ Format: `- <model>: input $X / output $Y per 1M tokens — <URL> — checked YYY
 - Claude Sonnet 5.5: input $2 / output $10 per 1M tokens — https://platform.claude.com/docs/en/about-claude/pricing — checked 2026-12-22
 - Claude Haiku 5.5: input $0.10 / output $0.50 per 1M tokens (prompts ≤100K; $0.50/$2.50 above) — https://platform.claude.com/docs/en/about-claude/pricing — checked 2026-12-22
 
-Caching: 5m cache write 1.25x, 1h write 2x, read 0.1x (0.05x for Opus/Sonnet 5.5, 0.025x for Fable 5.2). Batch API: 50% off.
+For a five-minute cache write I found 1.25x the input rate. For an hour it was 2x. I used 0.1x for Haiku reads, 0.05x for Opus and Sonnet 5.5, and 0.025x for Fable 5.2. The batch discount is 50%.
 
 ## OpenAI
 
@@ -21,7 +19,7 @@ Caching: 5m cache write 1.25x, 1h write 2x, read 0.1x (0.05x for Opus/Sonnet 5.5
 - GPT-6.2 Sol: input $2 / output $10 per 1M tokens — https://developers.openai.com/api/docs/pricing — checked 2026-12-22
 - GPT-6 Luna: input $0.10 / output $0.50 per 1M tokens — https://developers.openai.com/api/docs/pricing — checked 2026-12-22
 
-[OpenAI standard prices](https://developers.openai.com/api/docs/pricing) checked 2026-12-22. USD per million tokens.
+For a request over 272,000 input tokens I use the long prompt columns below. I checked the [standard prices](https://developers.openai.com/api/docs/pricing) on 2026-12-22.
 
 | Model | Cached ≤272K | Input >272K | Output >272K | Cached >272K |
 |---|---:|---:|---:|---:|
@@ -40,7 +38,7 @@ The primary intake model is [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini
 - Gemini 2.5 Flash-Lite: input $0.10 / output $0.40 per 1M tokens — https://aistudio.google.com/docs/pricing — checked 2026-12-22
 - Gemini 3.8 Flash: input $0.75 / output $3.75 per 1M tokens (introductory price through 2026-12-31; $1.50/$7.50 from 2027-01-01) — https://aistudio.google.com/docs/pricing — checked 2026-12-22
 
-Estimated cache reads per million tokens are $0.20 for Carbon, $0.20/$0.40 for 3.1 Pro, $0.01 for Flash-Lite and $0.075 for 3.8 Flash. Batch API: 50% off.
+For cached input I used $0.20 for Carbon, $0.20 or $0.40 for 3.1 Pro depending on prompt length, $0.01 for 2.5 Flash-Lite and $0.075 for 3.8 Flash. Batch jobs get 50% off.
 
 ## Mistral
 
@@ -48,14 +46,14 @@ Estimated cache reads per million tokens are $0.20 for Carbon, $0.20/$0.40 for 3
 - Mistral 5 Flash: input $0.21 / output $0.60 per 1M tokens — https://docs.mistral.ai/inference/pricing — checked 2026-12-22
 - Mistral 5 Nano: input $0.105 / output $0.30 per 1M tokens — https://docs.mistral.ai/inference/pricing — checked 2026-12-22
 
-Cached input: $0.07 / $0.025 / $0.0125 respectively. Batch: 50% off.
+I priced cached input at $0.07 for Large 4, $0.025 for 5 Flash and $0.0125 for 5 Nano. I used 50% off for batch jobs.
 
 ## DeepSeek
 
 - DeepSeek V4 Pro: input $0.66 / output $1.98 per 1M tokens (off-peak cache-miss; peak hours are 2x) — https://api-docs.deepseek.com/quick_start/pricing/ — checked 2026-12-22
 - DeepSeek V4.1 Flash: input $0.15 / output $0.60 per 1M tokens (off-peak cache-miss; peak is 2x) — https://api-docs.deepseek.com/quick_start/pricing/ — checked 2026-12-22
 
-Cache-hit input: $0.022 (Pro) / $0.003 (Flash) off-peak. Peak hours: 01:00–04:00 and 06:00–10:00 UTC, Mon–Fri. Note: deepseek.com/en/platform shows slightly different flat rates; the API docs page is treated as authoritative.
+For off-peak cache hits I used $0.022 for Pro and $0.003 for Flash. Peak hours run from 01:00 to 04:00 and 06:00 to 10:00 UTC on weekdays. I went with the API documentation because it separates peak and off-peak traffic. The platform page showed slightly different flat rates.
 
 ## Open-weight hosts
 
@@ -67,10 +65,10 @@ Cache-hit input: $0.022 (Pro) / $0.003 (Flash) off-peak. Peak hours: 01:00–04:
 
 [Groq cache reads](https://console.groq.com/docs/prompt-caching) are half the text input rate for supported models, giving $0.165 and $0.085 per million for GPT OSS 120B and 20B. [Together](https://www.together.ai/pricing) lists $0.0048 per million cache hits for DeepSeek V4.1 Flash 1214. Checked 2026-12-22.
 
-## Caveats & assumptions
+## Where my estimate can be off
 
-- **Groq Llama pricing**: console.groq.com/docs/models now tags Llama 3.1 8B and 3.3 70B as "Enterprise — Contact Sales" with no public per-token price. The $0.59/$0.79 figure comes from Groq's older on-demand pricing page (home.cloud.groq.io/pricing). Treated as indicative; flagged in the UI-adjacent docs.
-- **DeepSeek peak/off-peak**: the engine uses off-peak rates and notes the 2x peak multiplier rather than modeling time-of-day scheduling.
-- **Gemini 3.8 Flash intro price**: valid through 2026-12-31 only. If the app is used after that date the rate doubles to $1.50/$7.50.
-- **Cache-write surcharges** (Anthropic 1.25x/2x, OpenAI 1.25x/2.5x) are NOT modeled in the baseline savings estimate; only cache-read savings are counted, which can overestimate savings when prefixes change often.
-- **Batch discount** is modeled at 50% for eligible models. DeepSeek uses off-peak prices already, with no further batch reduction.
+- **Groq.** When I checked the model catalog it listed Llama 3.1 8B and 3.3 70B as enterprise options with no public per-token rate. For 3.3 70B I used the older [on-demand price](https://home.cloud.groq.io/pricing) of $0.59 in and $0.79 out. Treat that as an indication until you've checked your own rate.
+- **DeepSeek.** I use off-peak pricing for the whole month. If you run jobs during peak hours, those rates can be twice as high. I don't add a second batch saving to the off-peak price.
+- **Gemini 3.8 Flash.** I used the introductory rate through 2026-12-31. The published rate from 2027-01-01 is $1.50 in and $7.50 out. Check the catalog before relying on a later estimate.
+- **Caching.** I count reads on the repeated part of the prompt. I leave out storage and the cost of writing the cache. That can make the saving look too good if you change the prefix frequently. The write multipliers in my notes were 1.25x and 2x for Anthropic and 1.25x and 2.5x for OpenAI.
+- **Batching.** I use 50% off for the eligible share on models that support it. A live chat that needs a reply straight away gets no batch saving.
